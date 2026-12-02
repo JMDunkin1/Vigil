@@ -648,6 +648,8 @@ if (removeTestUrlFilterService) {
   assert.ok(Array.isArray(parsedProfile.PayloadContent), "brick profile payload content should be an array");
   const brickRestrictions = profilePayload(parsedProfile, "com.apple.applicationaccess");
   assert.ok(Array.isArray(brickRestrictions?.blockedAppBundleIDs), "Level 3 should use a targeted social-app denylist");
+  assert.equal(brickRestrictions.allowSafariHistoryClearing, true);
+  assert.equal(brickRestrictions.allowSafariPrivateBrowsing, true);
   const brickBlockedApps = brickRestrictions?.blockedAppBundleIDs as unknown[];
   assert.equal(brickBlockedApps.includes(IOS_APP_STORE_BUNDLE_ID), false);
   assert.equal(Object.values(IOS_SOCIAL_COMPANION_BUNDLE_IDS).every((bundleId) => brickBlockedApps.includes(bundleId)), true);
@@ -874,6 +876,8 @@ if (removeTestUrlFilterService) {
   const state = defaultState();
   state.deviceControls.ios.enabled = true;
   state.deviceControls.ios.allowSafariHistoryClearing = false;
+  const baseline = recordValue(parsePlist(buildIosConfigurationProfile(state, now)), "baseline Safari restrictions");
+  assert.equal(profilePayload(baseline, "com.apple.applicationaccess")?.allowSafariPrivateBrowsing, false);
   state.activeSessions.phone = {
     id: "phone-history-retention",
     title: "Phone history retention",
@@ -888,7 +892,13 @@ if (removeTestUrlFilterService) {
     profileSnapshot: profileById(state, SOFT_BLOCK_PROFILE_ID)
   };
   const profile = recordValue(parsePlist(buildIosConfigurationProfile(state, now)), "history retention profile");
-  assert.equal(profilePayload(profile, "com.apple.webcontent-filter")?.SafariHistoryRetentionEnabled, true);
+  const restrictions = profilePayload(profile, "com.apple.applicationaccess");
+  assert.equal(restrictions?.allowSafariHistoryClearing, false);
+  assert.equal(restrictions?.allowSafariPrivateBrowsing, false);
+  const filters = (profile.PayloadContent as Record<string, unknown>[])
+    .filter(payload => payload.PayloadType === "com.apple.webcontent-filter");
+  assert.ok(filters.length > 1, "include the primary and supplemental filters");
+  assert.ok(filters.every(filter => filter.SafariHistoryRetentionEnabled === true));
 }
 
 {

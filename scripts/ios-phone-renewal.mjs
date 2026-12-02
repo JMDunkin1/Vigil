@@ -1,8 +1,8 @@
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
@@ -58,6 +58,67 @@ export function renewalDecision(receipt, fingerprint, now = Date.now()) {
   if (expires > Number(now) + RENEWAL_WINDOW_MS) return { status: "current", expiresAt };
   if (!fingerprint || receipt.release?.sourceFingerprint !== fingerprint) return { status: "sources-changed", expiresAt };
   return { status: "due", expiresAt, device: receipt.device.udid };
+}
+
+const renewalSourceInputs = [
+  "app", "extension", "ios", "public", "scripts", "src", "tests",
+  ".npmrc", "package.json", "package-lock.json", "requirements-ios-tools.txt", "tsconfig.json"
+];
+
+export function phoneRenewalSourcePath(root, device, fingerprint) {
+  if (!/^[A-Za-z0-9-]+$/u.test(device || "") || !/^[a-f0-9]{64}$/u.test(fingerprint || "")) {
+    throw new Error("A valid iPhone and source fingerprint are required for a renewal snapshot.");
+  }
+  return join(root, "data", "ios-phone-renewal-sources", device, fingerprint);
+}
+
+async function phoneSourceFingerprint(root) {
+  const { stdout } = await exec(process.execPath, [join(root, "scripts", "ios-phone-suite.mjs"), "fingerprint", "--edition", "personal"], { cwd: root, timeout: 60_000 });
+  return stdout.trim();
+}
+
+export async function findPhoneRenewalSource(root, receipt, fingerprint = phoneSourceFingerprint) {
+  const expected = receipt.release?.sourceFingerprint;
+  if (await fingerprint(root).catch(() => "") === expected) return root;
+  if (!/^[a-f0-9]{64}$/u.test(expected || "")) return null;
+  const snapshot = phoneRenewalSourcePath(root, receipt.device.udid, expected);
+  return await fingerprint(snapshot).catch(() => "") === expected ? snapshot : null;
+}
+
+export async function savePhoneRenewalSource(root, device, fingerprint) {
+  const destination = phoneRenewalSourcePath(root, device, fingerprint);
+  if (await phoneSourceFingerprint(destination).catch(() => "") === fingerprint) return;
+  await mkdir(dirname(destination), { recursive: true, mode: 0o700 });
+  const staging = await mkdtemp(join(dirname(destination), ".staging-"));
+  try {
+    await Promise.all(renewalSourceInputs.map(name => cp(join(root, name), join(staging, name), {
+      recursive: true, verbatimSymlinks: true,
+      filter: path => !["DerivedData", "xcuserdata", ".DS_Store"].includes(basename(path))
+    })));
+    await symlink(join(root, "node_modules"), join(staging, "node_modules"), "dir");
+    await mkdir(join(staging, "data"));
+    for (const name of ["adult-blocklist.sdi", "state.json", "youtube-shared-connection.json"]) {
+      await symlink(join(root, "data", name), join(staging, "data", name));
+    }
+    if (await phoneSourceFingerprint(staging) !== fingerprint) {
+      const error = new Error("Phone sources changed while saving the renewal snapshot.");
+      error.code = "VIGIL_PHONE_SOURCES_CHANGED";
+      throw error;
+    }
+    await rm(destination, { recursive: true, force: true });
+    await rename(staging, destination);
+  } finally {
+    await rm(staging, { recursive: true, force: true });
+  }
+}
+
+export async function prunePhoneRenewalSources(root, device, fingerprint) {
+  const directory = dirname(phoneRenewalSourcePath(root, device, fingerprint));
+  for (const name of await readdir(directory)) {
+    if (name !== fingerprint && /^[a-f0-9]{64}$/u.test(name)) {
+      await rm(join(directory, name), { recursive: true, force: true });
+    }
+  }
 }
 
 export function verifiedLauncherState(receipt, now = Date.now()) {
@@ -230,14 +291,15 @@ async function main(device, server = "http://127.0.0.1:8787") {
   if (!/^[A-Za-z0-9-]+$/.test(device || "")) throw new Error("A verified phone UDID is required for renewal.");
   const receiptPath = join(ROOT, "data", "ios-phone-deployments", `${device}.json`);
   const receipt = JSON.parse(await readFile(receiptPath, "utf8"));
-  let fingerprint = "";
+  let source = null;
   // Avoid loading/building anything while the installation is still fresh.
   if (renewalDecision(receipt, "").status === "sources-changed") {
-    const { stdout } = await exec(process.execPath, [join(ROOT, "scripts", "ios-phone-suite.mjs"), "fingerprint", "--edition", "personal"], { cwd: ROOT, timeout: 60_000 });
-    fingerprint = stdout.trim();
+    source = await findPhoneRenewalSource(ROOT, receipt);
   }
-  const result = await runPhoneRenewal({ receipt, fingerprint, update: (udid) => new Promise((done, fail) => {
-    const child = spawn(process.execPath, [join(ROOT, "scripts", "ios-phone-suite.mjs"), "renew", "--edition", "personal", "--app", "instagram", "--device", udid, "--server", server], { cwd: ROOT, stdio: "inherit" });
+  const result = await runPhoneRenewal({ receipt, fingerprint: source ? receipt.release.sourceFingerprint : "", update: (udid) => new Promise((done, fail) => {
+    const env = { ...process.env };
+    if (source !== ROOT) env.VIGIL_PHONE_RENEWAL_CHECKOUT = ROOT;
+    const child = spawn(process.execPath, [join(source, "scripts", "ios-phone-suite.mjs"), "renew", "--edition", "personal", "--app", "instagram", "--device", udid, "--server", server], { cwd: source, env, stdio: "inherit" });
     child.once("error", fail);
     child.once("exit", (code) => code === 0 ? done() : fail(new Error(`Verified phone update exited with ${code}. See phone-renewal.log.`)));
   }) });

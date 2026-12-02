@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, readdir, rm, mkdir, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { FRESH_SIGNING_WINDOW_MS, RENEWAL_WINDOW_MS, freshSigningBuild, renewalDecision, renewalLaunchAgent, runPhoneRenewal, signingProfilesNeedingRefresh, verifiedLauncherState, withPhoneUpdateLock } from "../scripts/ios-phone-renewal.mjs";
+import { FRESH_SIGNING_WINDOW_MS, RENEWAL_WINDOW_MS, findPhoneRenewalSource, freshSigningBuild, phoneRenewalSourcePath, renewalDecision, renewalLaunchAgent, runPhoneRenewal, signingProfilesNeedingRefresh, verifiedLauncherState, withPhoneUpdateLock } from "../scripts/ios-phone-renewal.mjs";
 
 const now = Date.parse("2026-10-09T21:05:43.465Z");
 const old = { name: "Vigil", expiresAt: "2026-10-12T21:40:57.000Z" };
@@ -63,6 +63,18 @@ assert.equal((await runPhoneRenewal({ receipt, fingerprint: "verified-source", n
 
 const root = await mkdtemp(join(tmpdir(), "vigil-phone-renewal-test-"));
 try {
+  const fingerprint = "a".repeat(64);
+  const savedReceipt = { ...receipt, release: { sourceFingerprint: fingerprint } };
+  const snapshot = phoneRenewalSourcePath(root, savedReceipt.device.udid, fingerprint);
+  assert.equal(await findPhoneRenewalSource(root, savedReceipt, async () => fingerprint), root);
+  assert.equal(await findPhoneRenewalSource(root, savedReceipt, async source =>
+    source === snapshot ? fingerprint : "edited"), snapshot);
+  assert.equal(await findPhoneRenewalSource(root, savedReceipt, async () => "edited"), null);
+  assert.equal(await findPhoneRenewalSource(root, savedReceipt, async source => {
+    if (source === root) throw new Error("Checkout cannot be fingerprinted");
+    return fingerprint;
+  }), snapshot);
+  assert.throws(() => phoneRenewalSourcePath(root, "../other", fingerprint), /valid iPhone/);
   await withPhoneUpdateLock(root, async () => {
     await assert.rejects(withPhoneUpdateLock(root, async () => { throw new Error("Concurrent action ran"); }), /already running/);
   });

@@ -7,7 +7,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual, promisify } from "node:util";
-import { freshSigningBuild, installPhoneRenewal, publishPhoneLauncherState, renewalDecision, RENEWAL_WINDOW_MS, withPhoneUpdateLock } from "./ios-phone-renewal.mjs";
+import { freshSigningBuild, installPhoneRenewal, phoneRenewalSourcePath, prunePhoneRenewalSources, publishPhoneLauncherState, renewalDecision, RENEWAL_WINDOW_MS, savePhoneRenewalSource, withPhoneUpdateLock } from "./ios-phone-renewal.mjs";
 import { validatePushEnvironment, verifyPushSigning, writePushEntitlements } from "./ios-notification-signing.mjs";
 import { COMBINED_SOCIAL_SERVICE_IDS, ensurePhoneRuntime, phoneBuildCacheRoot, phoneUpdateIsCurrent, reusableServiceLaunchBuild, serviceLaunchReceiptMatches, withStablePhoneSources } from "./ios-phone-update-cache.mjs";
 
@@ -15,6 +15,7 @@ export { COMBINED_SOCIAL_SERVICE_IDS };
 
 const execFileAsync = promisify(execFile);
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
+const MAINTENANCE_ROOT = process.env.VIGIL_PHONE_RENEWAL_CHECKOUT || ROOT;
 const APPLY_USB_PROFILE_SCRIPT = join(ROOT, "scripts", "apply-ios-usb-profile.mjs");
 const RELEASE_PATH = join(ROOT, "ios", "phone-release.json");
 const DEFAULT_SERVER = "http://127.0.0.1:8787";
@@ -130,6 +131,9 @@ if (resolve(process.argv[1] || "") === fileURLToPath(import.meta.url)) {
 }
 
 async function main(selectedCommand, selectedOptions) {
+  if (MAINTENANCE_ROOT !== ROOT && selectedCommand !== "renew") {
+    throw new Error("A saved phone snapshot may only renew the verified installation.");
+  }
   // Every maintenance alias now updates the same combined binary. There must
   // never be a fourth install, or an old command reinstalling a retired shell.
   if (["update", "renew", "develop", "status", "check"].includes(selectedCommand)) selectedOptions.app = "instagram";
@@ -162,10 +166,14 @@ async function main(selectedCommand, selectedOptions) {
     return;
   }
   if (["update", "renew"].includes(selectedCommand)) {
-    await withPhoneUpdateLock(ROOT, async () => {
+    await withPhoneUpdateLock(MAINTENANCE_ROOT, async () => {
       let verifiedSourceFingerprint = "";
       if (selectedCommand === "renew") {
         const receipt = await readReceipt(selectedOptions.device);
+        if (MAINTENANCE_ROOT !== ROOT
+          && phoneRenewalSourcePath(MAINTENANCE_ROOT, selectedOptions.device, receipt?.release?.sourceFingerprint) !== ROOT) {
+          throw new Error("The phone's verified release changed before renewal. The next check will use its new receipt.");
+        }
         const fingerprint = await implementationFingerprint(edition);
         const decision = renewalDecision(receipt, fingerprint.hash);
         if (decision.status === "current") return;
@@ -1033,6 +1041,7 @@ async function phoneStatus(selectedOptions, device, toolEnvironment, edition, pe
     problems.push(`Configuration-profile verification is unavailable: ${profileVerification.detail}`);
   } else {
     if (iosEnabled && !lockProfile) problems.push("The live Vigil iPhone policy is enabled locally but no Vigil lock profile is installed.");
+    if (lockProfile && lockProfile.removalDisallowed !== true) problems.push("The installed Vigil lock profile allows removal.");
     if (obsoleteLauncherProfile) problems.push(OBSOLETE_LAUNCHER_PROFILE_PROBLEM);
     if (obsoleteYouTubeWebClipProfile) problems.push(OBSOLETE_YOUTUBE_WEB_CLIP_PROFILE_PROBLEM);
   }
@@ -1144,6 +1153,10 @@ async function updatePhoneTransaction(selectedOptions) {
     throw new Error("--no-policy is incompatible with the Enhanced edition's fail-closed iOS URL Filter; the app and its exact managed configuration must be deployed together.");
   }
   const { device, developerDir, toolEnvironment } = await preparePhoneToolchain(selectedOptions.device);
+  const serverState = await downloadServerState(selectedOptions.server, AbortSignal.timeout(5000));
+  if (serverState.state.deviceControls?.ios?.enabled !== true) {
+    throw new Error("Vigil's live iPhone policy is unavailable or disabled.");
+  }
   phoneProgress("runtime", "Prepare policy tools");
   await buildRuntime();
   const blocklist = await requireReadyPhoneBlocklist("update the phone");
@@ -1218,6 +1231,10 @@ async function updatePhoneTransaction(selectedOptions) {
   if (socialAppIds.length === 0 && !includeUrlFilter) {
     const current = await phoneStatus(selectedOptions, device, toolEnvironment, edition);
     if (phoneUpdateIsCurrent(current, { pushNotifications, force, replaceLegacy, verifyServices })) {
+      await savePhoneRenewalSource(ROOT, deviceReceiptId, release.sourceFingerprint);
+      await publishPhoneLauncherState(current.receipt, ROOT);
+      await installPhoneRenewal(deviceReceiptId, selectedOptions.server, ROOT);
+      await prunePhoneRenewalSources(ROOT, deviceReceiptId, release.sourceFingerprint);
       console.log("Already current — installed app, signing, source receipts, and exact live policy verified. No rebuild or reinstall needed.");
       phoneProgress("current", "Already current — app and live policy verified");
       return;
@@ -1245,8 +1262,11 @@ async function updatePhoneTransaction(selectedOptions) {
   const installedLockProfile = profileBeforeUpdate.profiles
     .find((profile) => profile.identifier === PROFILE_IDENTIFIER);
   const policyIsInstalled = (fingerprint) => profileBeforeUpdate.available && Boolean(installedLockProfile
-    && profileName(installedLockProfile).includes(fingerprint.slice(0, 12)));
+    && installedLockProfile.removalDisallowed === true && profileName(installedLockProfile).includes(fingerprint.slice(0, 12)));
   const requirePolicyConnection = async (fingerprint) => {
+    if (MAINTENANCE_ROOT !== ROOT && !policyIsInstalled(fingerprint)) {
+      throw new Error("The live supervised policy differs from the saved renewal release. Run vigil update phone to verify the current policy.");
+    }
     if (!policyIsInstalled(fingerprint) && device.connection !== "wired" && await existingSupervisorKeybagPath()) {
       throw new Error("The companion apps can update wirelessly, but this release must also replace the non-removable supervised policy. Connect the paired iPhone over USB for that protected supervisor-keybag transaction, then rerun the same command.");
     }
@@ -1258,6 +1278,9 @@ async function updatePhoneTransaction(selectedOptions) {
     : await prepareCurrentPolicy(release, preview, toolEnvironment, edition);
   // Do not install a build whose source changed while Xcode was compiling it.
   // Retry the normal transaction, retaining all app-and-policy checks.
+  if (edition === "personal" && MAINTENANCE_ROOT === ROOT) {
+    await savePhoneRenewalSource(ROOT, deviceReceiptId, release.sourceFingerprint);
+  }
   if ((await implementationFingerprint(edition)).hash !== release.sourceFingerprint) throw phoneSourcesChanged();
   const obsoleteProfilesBeforeUpdate = profileBeforeUpdate.profiles
     .filter((profile) => OBSOLETE_CONFIGURATION_PROFILE_IDENTIFIERS.has(profile.identifier));
@@ -1415,8 +1438,11 @@ async function updatePhoneTransaction(selectedOptions) {
   }
   await writeReceipt(deviceReceiptId, receipt);
   if (edition === "personal") {
-    await publishPhoneLauncherState(report.receipt, ROOT);
-    await installPhoneRenewal(deviceReceiptId, selectedOptions.server, ROOT);
+    await publishPhoneLauncherState(report.receipt, MAINTENANCE_ROOT);
+    if (MAINTENANCE_ROOT === ROOT) {
+      await installPhoneRenewal(deviceReceiptId, selectedOptions.server, ROOT);
+      await prunePhoneRenewalSources(ROOT, deviceReceiptId, release.sourceFingerprint);
+    }
   }
   phoneProgress("complete", `Updated — Vigil ${release.apps.instagram.version} (${release.apps.instagram.build})`);
 }
@@ -2116,7 +2142,7 @@ async function existingSupervisorKeybagPath() {
   const candidates = [
     String(process.env.VIGIL_SUPERVISOR_KEYBAG || "").trim(),
     process.env.VIGIL_DATA_DIR ? join(process.env.VIGIL_DATA_DIR, "vigil-supervisor.keybag") : "",
-    join(ROOT, "data", "vigil-supervisor.keybag")
+    join(MAINTENANCE_ROOT, "data", "vigil-supervisor.keybag")
   ].filter(Boolean);
   for (const path of [...new Set(candidates)]) {
     const details = await stat(path).catch(() => null);
@@ -2273,10 +2299,10 @@ async function verifySocialAppLaunch(deviceIdentifier, social, toolEnvironment, 
       await new Promise((resolveWait) => setTimeout(resolveWait, 3000));
       return verifySocialAppLaunch(deviceIdentifier, social, toolEnvironment, unlockWaitStartedAt, awaitingTrust);
     }
-    if (process.env.VIGIL_TERMINAL_UPDATE === "1"
-        && /invalid code signature, inadequate entitlements or its profile has not been explicitly trusted/iu.test(detail)
+    if (/invalid code signature, inadequate entitlements or its profile has not been explicitly trusted/iu.test(detail)
         && Date.now() - unlockWaitStartedAt < 180_000) {
       if (!awaitingTrust) {
+        console.log("Waiting for Apple app verification: on iPhone, open Settings → General → VPN & Device Management → your developer → Verify App.");
         phoneProgress("apple-trust", "Waiting for Apple's app verification",
           "On iPhone: Settings → General → VPN & Device Management → your developer → Verify App. If verification fails, try cellular. This command will continue automatically; no rebuild needed.");
       }
@@ -2593,11 +2619,23 @@ async function buildCurrentPolicyFromLiveState(server, signal, suppliedServerSta
   }
 
   const profilesModule = await importFresh(join(ROOT, "dist", "runtime", "src", "iosProfiles.js"));
-  return Buffer.from(profilesModule.buildIosConfigurationProfile(
+  const profile = profilesModule.buildIosConfigurationProfile(
     state,
     new Date(),
     urlFilterService ? { urlFilter: urlFilterService } : {}
-  ));
+  );
+  const { parsePlist } = await importFresh(join(ROOT, "dist", "runtime", "src", "plist.js"));
+  const payloads = parsePlist(profile).PayloadContent;
+  const restrictions = payloads.find((payload) => payload.PayloadType === "com.apple.applicationaccess");
+  const filters = payloads.filter((payload) => payload.PayloadType === "com.apple.webcontent-filter");
+  const allowsHistoryClearing = ios.allowSafariHistoryClearing !== false;
+  if (ios.enabled && ios.blockWeb && (!filters.some((filter) => filter.FilterType === "BuiltIn")
+    || restrictions?.allowSafariHistoryClearing !== allowsHistoryClearing
+    || restrictions?.allowSafariPrivateBrowsing !== allowsHistoryClearing
+    || filters.some((filter) => filter.SafariHistoryRetentionEnabled !== !allowsHistoryClearing))) {
+    throw new Error("The generated supervised policy does not carry Vigil's Safari history and Private Browsing settings across all filters.");
+  }
+  return Buffer.from(profile);
 }
 
 async function localIosRemovalPassword() {
@@ -2871,7 +2909,7 @@ async function writeReceipt(deviceId, value) {
 
 function receiptPath(deviceId) {
   const safe = String(deviceId).replace(/[^A-Za-z0-9._-]/g, "_");
-  return join(ROOT, "data", "ios-phone-deployments", `${safe}.json`);
+  return join(MAINTENANCE_ROOT, "data", "ios-phone-deployments", `${safe}.json`);
 }
 
 async function atomicJsonWrite(path, value) {

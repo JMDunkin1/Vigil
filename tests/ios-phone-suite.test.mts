@@ -448,7 +448,7 @@ assert.match(
 );
 assert.match(
   phoneSuiteSource,
-  /existingSupervisorKeybagPath\(\)[\s\S]*?VIGIL_SUPERVISOR_KEYBAG[\s\S]*?join\(ROOT, "data", "vigil-supervisor\.keybag"\)/u,
+  /existingSupervisorKeybagPath\(\)[\s\S]*?VIGIL_SUPERVISOR_KEYBAG[\s\S]*?join\(MAINTENANCE_ROOT, "data", "vigil-supervisor\.keybag"\)/u,
   "a supervised update must locate the persistent key independently of the live-state directory"
 );
 assert.match(

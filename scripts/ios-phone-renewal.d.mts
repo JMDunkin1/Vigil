@@ -16,6 +16,14 @@ export function freshSigningBuild<T extends SigningProfile>(options: {
   window?: number;
 }): Promise<T[]>;
 export function renewalDecision(receipt: unknown, fingerprint: string, now?: number): RenewalResult;
+export function phoneRenewalSourcePath(root: string, device: string, fingerprint: string): string;
+export function findPhoneRenewalSource(
+  root: string,
+  receipt: { release?: { sourceFingerprint?: string }; device: { udid: string } },
+  fingerprint?: (root: string) => Promise<string>
+): Promise<string | null>;
+export function savePhoneRenewalSource(root: string, device: string, fingerprint: string): Promise<void>;
+export function prunePhoneRenewalSources(root: string, device: string, fingerprint: string): Promise<void>;
 export function verifiedLauncherState(receipt: unknown, now?: number): { schemaVersion: number; expiresAt: string; updatedAt?: string };
 export function publishPhoneLauncherState(receipt: unknown, root?: string, home?: string): Promise<string[]>;
 export function withPhoneUpdateLock<T>(root: string, action: () => Promise<T>): Promise<T>;

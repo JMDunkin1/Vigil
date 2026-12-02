@@ -375,6 +375,7 @@ function urlFilterPayload(
     FilterSockets: true,
     FilterType: "Plugin",
     FilterURLs: true,
+    SafariHistoryRetentionEnabled: settings.allowSafariHistoryClearing === false,
     PluginBundleID: service.hostBundleIdentifier,
     UserDefinedName: "Vigil System URL Filter",
     URLFilterParameters: {
@@ -739,13 +740,17 @@ function disabledPolicyTargets(settings: IosSettings): IosPolicyTargets {
 
 function restrictionsPayload(settings: IosSettings, targets: IosPolicyTargets): MobileConfigPayload | null {
   if (!settings.enabled) return null;
+  const safariRestrictions = {
+    allowSafariHistoryClearing: settings.allowSafariHistoryClearing !== false,
+    allowSafariPrivateBrowsing: settings.allowSafariHistoryClearing !== false
+  };
   if (!targets.enforcementActive) {
     return commonPayload("com.apple.applicationaccess", "Always-on Content Protection", "restrictions", {
       allowAppInstallation: true,
       allowAppRemoval: true,
       allowEraseContentAndSettings: true,
       allowHostPairing: true,
-      allowSafariHistoryClearing: true,
+      ...safariRestrictions,
       allowUIAppInstallation: true,
       allowUIConfigurationProfileInstallation: false,
       allowVPNCreation: false,
@@ -754,9 +759,7 @@ function restrictionsPayload(settings: IosSettings, targets: IosPolicyTargets): 
       forceAutomaticDateAndTime: false
     });
   }
-  const restrictions: UnknownRecord = {
-    allowSafariHistoryClearing: settings.allowSafariHistoryClearing !== false
-  };
+  const restrictions: UnknownRecord = { ...safariRestrictions };
   if ((settings.blockApps || targets.grayscale.settingsGuarded || targets.fullLockoutActive) && targets.appBundleIds.length) {
     if (targets.appMode === "allowlist") restrictions.allowListedAppBundleIDs = targets.appBundleIds;
     else restrictions.blockedAppBundleIDs = targets.appBundleIds;

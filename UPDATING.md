@@ -22,6 +22,10 @@ editing policy code or deleting/changing a compiled module invalidates it.
 Signing renewal checks the app and every extension, and performs a clean
 rebuild if Xcode has to replace stale provisioning profiles. Changed updates
 validate all four protection levels and verify the exact live supervised policy.
+The Mac checks for signing renewal every 15 minutes starting three days before
+expiry. If your checkout has changed, renewal can use the sources saved by the
+last verified update while the exact supervised policy is still installed.
+Keep the paired phone reachable and follow any Apple verification prompts.
 After migration, a routine update launches the combined Vigil app once and
 checks that it stays running. The updater verifies the exact live policy and
 records the build and timestamps of the last full service check on this iPhone.
