@@ -565,6 +565,13 @@ assert.match(safariExtensionUpdateProblems({
   bundleId: "tech.caseline.vigil.instagram",
   youtubeInteractionExtension: { ...youtubeExtension, permissions: ["tabs"] }
 }]).join("\n"), /extension permissions changed/u);
+const extensionProfile = { teamIdentifier: "TEAM1", applicationIdentifier: `TEAM1.${youtubeExtension.bundleIdentifier}` };
+const signedApp = { ...nextInstagramApps[0], signingProfile: { profiles: [extensionProfile] } };
+assert.deepEqual(safariExtensionUpdateProblems({ apps: [signedApp] }, [signedApp]), []);
+assert.match(safariExtensionUpdateProblems({ apps: [signedApp] }, [{
+  ...signedApp,
+  signingProfile: { profiles: [{ teamIdentifier: "TEAM2", applicationIdentifier: `TEAM2.${youtubeExtension.bundleIdentifier}` }] }
+}]).join("\n"), /signing identity.*changed/u);
 
 const testSource = {
   id: "custom-test",

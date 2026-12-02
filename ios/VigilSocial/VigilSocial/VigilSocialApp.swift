@@ -66,6 +66,11 @@ struct VigilSocialApp: App {
                     } else if (container.isCombined || container.initialService == .instagram),
                        url.scheme == "vigil-instagram", url.host == "safari-settings" {
                         openFocusedExtensionSettings()
+                    } else if container.isCombined, url.scheme == "vigilsocial", url.host == "safari-health" {
+                        guard let request = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                            .queryItems?.first(where: { $0.name == "request" })?.value,
+                              let requestID = UUID(uuidString: request) else { return }
+                        Task { await recordSafariExtensionHealth(requestID) }
                     } else {
                         container.open(url)
                     }
@@ -92,6 +97,47 @@ struct VigilSocialApp: App {
                 try? data.write(to: directory.appendingPathComponent("safari-settings-result.json"), options: .atomic)
             }
         }
+    }
+
+    private func recordSafariExtensionHealth(_ requestID: UUID) async {
+        guard let bundleID = Bundle.main.bundleIdentifier,
+              let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
+              let controls = YouTubeSafariSession.interactionExtensionIdentifier(appBundleIdentifier: bundleID),
+              let blocker = YouTubeSafariSession.contentBlockerIdentifier(appBundleIdentifier: bundleID),
+              let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+        let controlsState: String
+        if #available(iOS 26.2, *) {
+            controlsState = await withCheckedContinuation { continuation in
+                SFSafariExtensionManager.getStateOfExtension(withIdentifier: controls) { state, error in
+                    continuation.resume(returning: Self.safariExtensionState(enabled: state?.isEnabled, error: error))
+                }
+            }
+        } else {
+            controlsState = "unavailable"
+        }
+        let filterState: String = await withCheckedContinuation { continuation in
+            SFContentBlockerManager.getStateOfContentBlocker(withIdentifier: blocker) { state, error in
+                continuation.resume(returning: Self.safariExtensionState(enabled: state?.isEnabled, error: error))
+            }
+        }
+        var blockerState = filterState
+        if filterState == "enabled" {
+            do {
+                // Ask Safari to load the rules from the currently signed extension.
+                try await SFContentBlockerManager.reloadContentBlocker(withIdentifier: blocker)
+            } catch {
+                blockerState = "unavailable"
+            }
+        }
+        let health = ["request": requestID.uuidString, "build": build, "webControls": controlsState, "shortsFilter": blockerState]
+        guard let data = try? JSONSerialization.data(withJSONObject: health) else { return }
+        try? data.write(to: directory.appendingPathComponent("vigil-safari-health.json"), options: .atomic)
+    }
+
+    nonisolated private static func safariExtensionState(enabled: Bool?, error: Error?) -> String {
+        if error != nil { return "unavailable" }
+        guard let enabled else { return "missing" }
+        return enabled ? "enabled" : "disabled"
     }
 }
 

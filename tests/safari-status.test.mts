@@ -32,3 +32,21 @@ for (const scenario of [
   await new Promise(resolve=>setTimeout(resolve,10));
   assert.ok(nodes.status.textContent.includes(scenario.expected),nodes.status.textContent);
 });
+
+test('iPhone Safari status distinguishes a site grant from all websites and Private Browsing', async () => {
+  const nodes = Object.fromEntries(Array.from(markup.matchAll(/\bid="([\w-]+)"/gu), ([, id]) => [id, {
+    textContent: '', hidden: false, style: { display: '' }, addEventListener() {}
+  }]));
+  vm.runInNewContext(source, {
+    document: { getElementById: (id: string) => nodes[id] }, setTimeout, clearTimeout, URL,
+    navigator: { userAgent: 'iPhone', platform: 'iPhone', maxTouchPoints: 5 },
+    browser: {
+      permissions: { contains: async ({ origins }: { origins: string[] }) => !origins.includes('http://*/*') },
+      extension: { isAllowedIncognitoAccess: async () => false },
+      tabs: { query: async () => [{ id: 1, url: 'https://example.com/' }] }
+    }
+  });
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.match(nodes['safari-permissions'].textContent, /Other Websites.*Allow in Private Browsing/u);
+  assert.equal(nodes['allow-sites'].hidden, false);
+});

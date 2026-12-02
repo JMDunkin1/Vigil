@@ -47,7 +47,11 @@ export interface SafariExtensionUpdateContract {
 }
 export function safariExtensionUpdateProblems(
   previousReceipt: unknown,
-  nextApps: Array<{ bundleId: string; youtubeInteractionExtension?: SafariExtensionUpdateContract | null }> | null | undefined
+  nextApps: Array<{
+    bundleId: string;
+    youtubeInteractionExtension?: SafariExtensionUpdateContract | null;
+    signingProfile?: { profiles: Array<{ teamIdentifier: string; applicationIdentifier: string }> };
+  }> | null | undefined
 ): string[];
 export interface PhoneBlocklistReadiness {
   ready: boolean;

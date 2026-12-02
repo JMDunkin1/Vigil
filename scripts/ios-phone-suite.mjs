@@ -1235,8 +1235,9 @@ async function updatePhoneTransaction(selectedOptions) {
       await publishPhoneLauncherState(current.receipt, ROOT);
       await installPhoneRenewal(deviceReceiptId, selectedOptions.server, ROOT);
       await prunePhoneRenewalSources(ROOT, deviceReceiptId, release.sourceFingerprint);
+      const safariReady = await verifyPhoneSafariExtensions(device.identifier, release.apps.instagram.build, toolEnvironment);
       console.log("Already current — installed app, signing, source receipts, and exact live policy verified. No rebuild or reinstall needed.");
-      phoneProgress("current", "Already current — app and live policy verified");
+      phoneProgress("current", safariReady ? "Already current — app and policy verified, Safari extensions enabled" : "App and policy current — Safari needs attention");
       return;
     }
   }
@@ -1444,7 +1445,44 @@ async function updatePhoneTransaction(selectedOptions) {
       await prunePhoneRenewalSources(ROOT, deviceReceiptId, release.sourceFingerprint);
     }
   }
-  phoneProgress("complete", `Updated — Vigil ${release.apps.instagram.version} (${release.apps.instagram.build})`);
+  const safariReady = await verifyPhoneSafariExtensions(device.identifier, release.apps.instagram.build, toolEnvironment);
+  phoneProgress("complete", safariReady
+    ? `Updated — Vigil ${release.apps.instagram.version} (${release.apps.instagram.build})`
+    : "App and policy updated — Safari needs attention");
+}
+
+async function verifyPhoneSafariExtensions(deviceIdentifier, build, toolEnvironment) {
+  const combined = DEFAULT_SOCIAL_APPS[0];
+  const request = randomUUID();
+  const directory = await mkdtemp(join(tmpdir(), "vigil-phone-safari-health-"));
+  const destination = join(directory, "status.json");
+  let health;
+  try {
+    await devicectlJson(["device", "process", "launch", "--device", deviceIdentifier, "--payload-url", `vigilsocial://safari-health?request=${request}`, combined.bundleId], toolEnvironment);
+    for (let attempt = 0; attempt < 6; attempt++) {
+      await new Promise((done) => setTimeout(done, 400));
+      try {
+        await rm(destination, { force: true });
+        await runQuiet("xcrun", ["devicectl", "device", "copy", "from", "--device", deviceIdentifier, "--source", "Documents/vigil-safari-health.json", "--destination", destination, "--domain-type", "appDataContainer", "--domain-identifier", combined.bundleId], { env: toolEnvironment });
+        const result = JSON.parse(await readFile(destination, "utf8"));
+        if (result.request?.toLowerCase() === request && String(result.build) === String(build)) {
+          health = result;
+          break;
+        }
+      } catch { /* Allow Safari time to register the just-installed extensions. */ }
+    }
+  } catch { /* Report unavailable separately from the app and policy transaction. */ }
+  finally { await rm(directory, { recursive: true, force: true }); }
+  if (health?.webControls === "enabled" && health.shortsFilter === "enabled") {
+    console.log("Safari extensions: Focused Web Controls enabled; Shorts Filter enabled and loaded. Website and Private Browsing permissions are managed by Safari.");
+    return true;
+  }
+  const states = new Set(["enabled", "disabled", "missing", "unavailable"]);
+  const state = (value) => states.has(value) ? value : "unavailable";
+  const detail = `Safari extension status — Focused Web Controls: ${state(health?.webControls)}; Shorts Filter: ${state(health?.shortsFilter)}. On iPhone, check Settings → Apps → Safari → Extensions.`;
+  console.warn(detail);
+  phoneProgress("safari", "Check Safari extensions", detail);
+  return false;
 }
 
 function printBlocklistReadiness(readiness) {
@@ -1994,6 +2032,16 @@ export function safariExtensionUpdateProblems(previousReceipt, nextApps) {
   }
 
   const problems = [];
+  for (const bundleId of [previousApp.bundleId, previous.bundleIdentifier, `${previousApp.bundleId}.shorts-blocker`]) {
+    const identity = (app) => app.signingProfile?.profiles?.find(
+      (profile) => profile.applicationIdentifier?.endsWith(`.${bundleId}`)
+    );
+    const before = identity(previousApp);
+    const after = identity(nextApp);
+    if (before && (before.teamIdentifier !== after?.teamIdentifier || before.applicationIdentifier !== after?.applicationIdentifier)) {
+      problems.push(`The signing identity for ${bundleId} changed. ${maintenance}`);
+    }
+  }
   if (previous.bundleIdentifier !== next.bundleIdentifier) {
     problems.push(`The YouTube controls extension bundle identifier changed from ${previous.bundleIdentifier} to ${next.bundleIdentifier}. ${maintenance}`);
   }

@@ -32,6 +32,13 @@ records the build and timestamps of the last full service check on this iPhone.
 App, policy, signing and iOS changes do not trigger a tour of the eight services.
 The updater opens each service only during migration, when the phone lacks a
 complete service verification record, or when you request `--verify-services`.
+Updates keep Safari's extension identifiers, signing identity, and permission
+scope stable. After updating, Vigil asks Safari whether its extensions are
+enabled and reloads the enabled Shorts filter. In iPhone Settings → Apps →
+Safari → Extensions → Vigil Focused Web Controls, set **Other Websites** to
+**Allow** to avoid approving sites individually. Turn on **Allow in Private
+Browsing** to use it in private tabs. Safari stores these grants. The Vigil
+toolbar popup shows website and Private Browsing access.
 If source edits land while an update is building or verifying, it retries the
 verified transaction with the incremental cache, up to three attempts. Changes
 detected before installation stop that attempt before it touches the phone.

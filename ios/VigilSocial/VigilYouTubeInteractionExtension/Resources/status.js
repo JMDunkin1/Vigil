@@ -1,8 +1,11 @@
 'use strict';
 const origins = ['https://youtube.com/*', 'https://www.youtube.com/*', 'https://m.youtube.com/*'];
+const allWebsites = ['http://*/*', 'https://*/*'];
 const statusLine = document.getElementById('status');
 const details = document.getElementById('details');
 const allow = document.getElementById('allow');
+const safariPermissions = document.getElementById('safari-permissions');
+const allowSites = document.getElementById('allow-sites');
 const watchLaterTools = document.getElementById('watch-later-tools');
 const timeout = promise => {
   let timer;
@@ -44,6 +47,29 @@ async function check() {
     details.textContent = error.message;
   }
 }
+async function checkSafariPermissions() {
+  if (!isPhoneSafari()) return;
+  safariPermissions.hidden = false;
+  try {
+    const allGranted = await browser.permissions.contains({ origins: allWebsites });
+    allowSites.hidden = allGranted;
+    let privateAllowed;
+    try { privateAllowed = await browser.extension?.isAllowedIncognitoAccess?.(); }
+    catch { /* Safari can omit this check on some versions. */ }
+    const access = allGranted ? 'All websites allowed.' : 'For access across sites, choose Allow for Other Websites in Safari Extensions.';
+    const privateAccess = privateAllowed === true ? 'Private Browsing allowed.'
+      : 'To use Vigil in private tabs, check Allow in Private Browsing in Safari Extensions.';
+    safariPermissions.textContent = `${access} ${privateAccess}`;
+  } catch {
+    safariPermissions.textContent = 'Check Other Websites and Allow in Private Browsing in Safari Extensions.';
+  }
+}
+allowSites.addEventListener('click', () => {
+  browser.permissions.request({ origins: allWebsites }).then(async granted => {
+    if (granted) await checkSafariPermissions();
+    else safariPermissions.textContent = 'Choose Allow for Other Websites in Safari Extensions.';
+  }).catch(() => { safariPermissions.textContent = 'Choose Allow for Other Websites in Safari Extensions.'; });
+});
 allow.addEventListener('click', () => {
   // Safari requires the permission request to originate directly from a gesture.
   browser.permissions.request({ origins }).then(async granted => {
@@ -53,7 +79,10 @@ allow.addEventListener('click', () => {
     await check();
   }).catch(error => { statusLine.textContent = error.message; });
 });
-document.getElementById('check').addEventListener('click', check);
+document.getElementById('check').addEventListener('click', () => {
+  void check();
+  void checkSafariPermissions();
+});
 watchLaterTools.addEventListener('click', async () => {
   try {
     const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
@@ -63,13 +92,14 @@ watchLaterTools.addEventListener('click', async () => {
   } catch (error) { details.textContent = error.message; }
 });
 void check();
+void checkSafariPermissions();
 
 async function prepareHandoff(tab) {
   const open = document.getElementById('open-vigil');
   open.hidden = true;
   open.style.display = 'none';
   // The desktop extension uses the same resources, but has no Social app.
-  if (!/iPhone|iPad|iPod/.test(navigator.userAgent) && !(navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) return;
+  if (!isPhoneSafari()) return;
   if (!tab?.url) return;
   const url = new URL(tab.url);
   if (url.protocol !== 'https:' || url.username || url.password || (url.port && url.port !== '443')) return;
@@ -93,4 +123,9 @@ async function prepareHandoff(tab) {
   open.href = handoff.href;
   open.hidden = false;
   open.style.display = 'block';
+}
+
+function isPhoneSafari() {
+  return /iPhone|iPad|iPod/.test(navigator.userAgent)
+    || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 }
