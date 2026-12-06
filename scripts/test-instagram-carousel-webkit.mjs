@@ -36,6 +36,35 @@ scenarios.push({name:'A cover from another post cannot authorize a swipe region'
  html:coverOnly.replace('src="https://example.com/first.jpg"', 'src="https://example.com/unlisted.jpg"'),steps:[
   {condition:"document.querySelector('#selected').hasAttribute('data-vigil-single-reel-card') && !("+boundTrack+")"}
  ]});
+scenarios.push({name:'A retained hidden track yields to the visible replacement in the same article',
+ path:'/creator/p/Dump123/',html,steps:[
+  {condition:'fixturePhotosVisible()'},
+  {action:`(() => {
+    const original = document.querySelector('#viewport');
+    const replacement = original.cloneNode(true);
+    replacement['__reactProps$fixture'] = original['__reactProps$fixture'];
+    original.id = 'previous-viewport';
+    original.querySelector('ul').id = 'previous-track';
+    original.style.display = 'none';
+    original.after(replacement);
+   })()`,condition:"fixturePhotosVisible() && !document.querySelector('#previous-track').hasAttribute('data-vigil-single-reel-carousel')"},
+  {action:'fixtureLater()',condition:'fixtureAllowed()'},
+  {condition:'fixtureContained()'}
+ ]});
+scenarios.push({name:'A photo arrow with an image icon is hidden over a post',path:'/creator/p/Dump123/',
+ html:coverOnly.replace('<span aria-label="Next"></span>', '<img alt="" style="width:20px;height:20px">')
+   .replace('id="arrow"', 'id="arrow" aria-label="Next"'),steps:[
+  {condition:boundTrack},
+  {condition:"getComputedStyle(document.querySelector('#arrow')).opacity === '0'"}
+ ]});
+scenarios.push({name:'A tall positioned slide on a profile permalink stays part of the article',
+ path:'/creator/p/Dump123/',html:html.replace('</style>', '#viewport,#track,li,img{height:720px}#viewport{position:absolute;top:36px}#selected{height:805px}</style>')
+  .replace('</ul></div></div>', '</ul></div><button id="arrow" aria-label="Next"><div></div></button></div>'),steps:[
+  {condition:"document.querySelector('#selected').dataset.vigilSingleReelCard==='allowed' && "+boundTrack},
+  {condition:"getComputedStyle(document.querySelector('#arrow')).opacity==='0'"},
+  {action:'fixtureLater()',condition:'fixtureAllowed()'},
+  {condition:'fixtureContained()'}
+ ]});
 for(const mode of ['exact','padded','distant','photo-only','legacy','wrong-reference','wrong-parent','wrong-child','missing-module','wrong-track']){
  const allowed=['exact','padded','distant','photo-only','legacy'].includes(mode);
  scenarios.push({name:`Loaded Relay carousel: ${mode}`,path:'/creator/p/Dump123/',

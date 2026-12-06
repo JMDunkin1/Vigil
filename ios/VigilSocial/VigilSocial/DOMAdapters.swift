@@ -3344,11 +3344,12 @@ enum DOMAdapters {
            touch surface. Leave them reachable for keyboard and VoiceOver. */
         :is(
           html[data-vigil-single-reel-kind="p"] [data-vigil-single-reel-card="allowed"]:has([data-vigil-single-reel-carousel]),
+          html[data-vigil-single-reel-kind="p"] :is(article,[role="article"]) :has(> [role="presentation"] ul > li img),
           article [aria-roledescription="carousel" i], [role="article"] [aria-roledescription="carousel" i]
         ) :is(button, [role="button"]):is(
           [aria-label="Next" i], [aria-label="Previous" i], [aria-label="Next photo" i], [aria-label="Previous photo" i],
           :has(:is([aria-label="Next" i], [aria-label="Previous" i], [aria-label="Next photo" i], [aria-label="Previous photo" i]))
-        ):not(:has(img, video, button, [role="button"])):not(:focus-visible) {
+        ):not(:has(video, button, [role="button"])):not(:focus-visible) {
           opacity: 0 !important;
           pointer-events: none !important;
         }
@@ -3713,11 +3714,17 @@ enum DOMAdapters {
         else if (dialogs.length) return dialogs[0];
         // Recent Direct viewers use an anonymous fixed portal, without dialog
         // semantics. The message thread itself must remain scrollable.
+        const ordinaryPost = !directPath && !sharedIntent && mediaRoute(location.href)?.kind === 'p';
         for (const media of document.querySelectorAll('video, img')) {
           if (!activeModal(media) || inSheet(media)) continue;
+          // Tall, absolutely positioned profile carousel slots meet the size
+          // heuristic for an anonymous Direct viewer. Start the portal search
+          // outside the article, including its positioned viewport wrappers.
+          const article = ordinaryPost && media.closest('article,[role="article"]');
+          const slot = article && media.closest('ul > li,ol > li');
           const mediaBox = media.getBoundingClientRect();
           if (!(media instanceof HTMLVideoElement) && (mediaBox.width < 180 || mediaBox.height < 140)) continue;
-          for (let node = media.parentElement; node && node !== document.body; node = node.parentElement) {
+          for (let node = slot && article.contains(slot) ? article.parentElement : media.parentElement; node && node !== document.body; node = node.parentElement) {
             if (checkedPortals.has(node)) continue;
             checkedPortals.add(node);
             const box = node.getBoundingClientRect();
@@ -4388,12 +4395,19 @@ enum DOMAdapters {
             for (let parent = track.parentElement; parent && parent !== card; parent = parent.parentElement) {
               if (parent.getAttribute('role') !== 'presentation' || parent.clientWidth <= 0
                   || !/auto|scroll|hidden/.test(getComputedStyle(parent).overflowX)) continue;
-              if ([...parent.querySelectorAll('video, img')].filter(contentMedia).some(media => !track.contains(media))) break;
+              // A small arrow icon belongs to the viewport chrome. It still
+              // receives its own media verdict outside the selected track.
+              const outside = [...parent.querySelectorAll('video, img')].filter(media => !track.contains(media) && contentMedia(media));
+              if (outside.some(media => {
+                const box = media.getBoundingClientRect();
+                return !(media.matches('img') && box.width <= 48 && box.height <= 48
+                  && media.closest('button,[role="button"]'));
+              })) break;
               viewport = parent;
               break;
             }
           }
-          if (!viewport) continue;
+          if (!viewport || !postCardHasLayout(viewport)) continue;
           const boxes = slides.map(slide => slide.getBoundingClientRect()).sort((a, b) => a.left - b.left);
           // A video and its overlaid poster are one slide. Only distinct,
           // substantial horizontal groups can authorize additional videos.
@@ -4513,7 +4527,8 @@ enum DOMAdapters {
           if (late) { postCarousel = late; postCarousel.rejected = true; }
         }
         const stale = postCarousel && (postCarousel.rejected || !pinnedCard?.contains(postCarousel.track)
-          || !postCardHasLayout(pinnedCard) || ![...postCarousel.track.querySelectorAll('img,video')].some(contentMedia));
+          || !postCardHasLayout(postCarousel.viewport) || !postCarousel.track.getClientRects().length
+          || ![...postCarousel.track.querySelectorAll('img,video')].some(contentMedia));
         if (!stale && (postCarousel || !postLayoutCaptured)) return;
         const candidates = new Set([pinnedCard, ...(modalContext || document).querySelectorAll('article,[role="article"]')]);
         let inspected = 0;

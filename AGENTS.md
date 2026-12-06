@@ -5,6 +5,7 @@ Help develop and update Vigil without weakening its restrictions. Never terminat
 ## Updates
 
 - Mac: `npm run agent:update`. Phone: `npm run agent:update:social`.
+- For routine phone updates, use the normal launch check. Add `--verify-services` only when the user explicitly asks to open all eight services. The updater handles required migration checks itself.
 - Instagram, YouTube, Snapchat, LinkedIn, and phone update aliases target the same combined Vigil Social installation, retaining the Instagram bundle identifier and Safari extensions.
 - Preserve verified app-and-policy transactions. First migration must back up original containers, preserve the YouTube ledger, verify the exact live supervised policy and all four service launches, then retire separate apps. Never substitute app-only installs.
 - Paired CoreDevice connections may be wired or wireless. Require USB when a changed non-removable policy needs the supervisor-keybag installer.
