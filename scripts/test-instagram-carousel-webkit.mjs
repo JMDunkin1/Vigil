@@ -13,6 +13,29 @@ const guard=extract('instagramSingleReelGuard'),stable=extract('instagramStable'
 assert.ok(guard&&stable&&start);for(const script of [guard,stable,start])assert.doesNotThrow(()=>new Function(script));
 const html=await readFile(join(root,'tests/fixtures/instagram-relay-carousel.html'),'utf8');
 const scenarios=[];
+const coverOnly = html
+ .replace(/<li style="transform:translateX\(390px\)".*?<\/li>/, '')
+ .replace('</ul></div></div>', '</ul></div><button id="arrow"><span aria-label="Next"></span></button></div>');
+const boundTrack = "document.querySelector('#track').hasAttribute('data-vigil-single-reel-carousel')";
+scenarios.push({name:'A cover-only post can swipe to its next verified slide',path:'/creator/p/Dump123/',
+ html:coverOnly,steps:[
+  {condition:boundTrack},
+  {condition:"getComputedStyle(document.querySelector('#arrow')).pointerEvents==='none' && getComputedStyle(document.querySelector('#arrow')).opacity==='0'"},
+  {action:`(() => {
+    const cover = document.querySelector('#track img');
+    cover.addEventListener('pointerup', () => fixtureLater(), {once:true});
+    for (const [type,x] of [['pointerdown',250],['pointermove',100],['pointerup',80]]) {
+      cover.dispatchEvent(new PointerEvent(type,{bubbles:true,cancelable:true,pointerType:'touch',pointerId:1,clientX:x,clientY:220}));
+    }
+   })()`,condition:'fixtureAllowed()'},
+  {condition:'fixtureContained()'},
+  {action:"document.querySelector('#later').srcset='https://example.com/unlisted.jpg 390w'",
+   condition:"getComputedStyle(document.querySelector('#later')).visibility==='hidden'"}
+ ]});
+scenarios.push({name:'A cover from another post cannot authorize a swipe region',path:'/creator/p/Dump123/',
+ html:coverOnly.replace('src="https://example.com/first.jpg"', 'src="https://example.com/unlisted.jpg"'),steps:[
+  {condition:"document.querySelector('#selected').hasAttribute('data-vigil-single-reel-card') && !("+boundTrack+")"}
+ ]});
 for(const mode of ['exact','padded','distant','photo-only','legacy','wrong-reference','wrong-parent','wrong-child','missing-module','wrong-track']){
  const allowed=['exact','padded','distant','photo-only','legacy'].includes(mode);
  scenarios.push({name:`Loaded Relay carousel: ${mode}`,path:'/creator/p/Dump123/',

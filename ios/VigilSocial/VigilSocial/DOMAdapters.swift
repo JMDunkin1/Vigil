@@ -3340,6 +3340,18 @@ enum DOMAdapters {
           overscroll-behavior-y: none !important;
           scroll-snap-type: none !important;
         }
+        /* Instagram's web carousel can add desktop arrow buttons over the
+           touch surface. Leave them reachable for keyboard and VoiceOver. */
+        :is(
+          html[data-vigil-single-reel-kind="p"] [data-vigil-single-reel-card="allowed"]:has([data-vigil-single-reel-carousel]),
+          article [aria-roledescription="carousel" i], [role="article"] [aria-roledescription="carousel" i]
+        ) :is(button, [role="button"]):is(
+          [aria-label="Next" i], [aria-label="Previous" i], [aria-label="Next photo" i], [aria-label="Previous photo" i],
+          :has(:is([aria-label="Next" i], [aria-label="Previous" i], [aria-label="Next photo" i], [aria-label="Previous photo" i]))
+        ):not(:has(img, video, button, [role="button"])):not(:focus-visible) {
+          opacity: 0 !important;
+          pointer-events: none !important;
+        }
         html[data-vigil-single-reel-kind="p"]:has([data-vigil-single-reel-carousel]),
         html[data-vigil-single-reel-kind="p"] :is(
           [data-vigil-single-reel-carousel], [data-vigil-single-reel-carousel] *,
@@ -4364,7 +4376,7 @@ enum DOMAdapters {
         for (const track of [card, ...card.querySelectorAll('*')]) {
           if (!horizontalCarousel(track)) continue;
           const slides = mediaGroups(track);
-          if (slides.length < 2) continue;
+          if (!slides.length) continue;
           let viewport = null;
           if (track.getAttribute('aria-roledescription') === 'carousel'
               || (track.clientWidth > 0 && track.scrollWidth > track.clientWidth + 1
@@ -4387,7 +4399,17 @@ enum DOMAdapters {
           // substantial horizontal groups can authorize additional videos.
           if (boxes.some((box, index) => box.width < 180 || box.height < 140
               || (index > 0 && box.left < boxes[index - 1].right - 1))) continue;
-          return { track, viewport, manifest: loadedCarouselManifest(card, track),
+          const manifest = loadedCarouselManifest(card, track);
+          // Virtualized posts can mount just the cover until the first swipe.
+          // With no second slot to establish the layout, require exact post
+          // source proof for the cover and every subsequently mounted asset.
+          if (slides.length === 1) {
+            const cover = slides[0];
+            const media = cover.matches('img,video') ? [cover] : cover.querySelectorAll('img,video');
+            if (![...media].some(node => contentMedia(node) && carouselManifestAllows({ track, manifest }, node))) continue;
+            return { track, viewport, manifest, rejected: false, slides: [] };
+          }
+          return { track, viewport, manifest,
             rejected: false, slides: slides.map(node => ({ node,
             media: [...(node.matches('video, img') ? [node] : node.querySelectorAll('video, img'))]
               .filter(contentMedia).map(media => ({ node: media,
@@ -4471,7 +4493,7 @@ enum DOMAdapters {
         if (!postCardHasLayout(card) || !exactPostCard(card)) return null;
         const carousel = capturePostCarousel(card);
         const media = carousel && [...carousel.track.querySelectorAll('img,video')].filter(contentMedia);
-        if (!carousel?.manifest || media.length < 2 || !media.some(node => carouselManifestAllows(carousel, node))) return null;
+        if (!carousel?.manifest || !media.some(node => carouselManifestAllows(carousel, node))) return null;
         // Rebinding is stricter than the initial user-selected layout: keep
         // captured permission only for sources independently proven by the
         // selected post's records. Preloads/other assets remain individually
