@@ -8,6 +8,7 @@ export interface PhoneSuiteOptions {
   json: boolean;
   pushNotifications: "off" | "development" | "production" | null;
   noPolicy: boolean;
+  refreshPolicy: boolean;
   replaceLegacy: boolean;
   verifyServices: boolean;
   server: string;

@@ -59,12 +59,13 @@ assert.equal(
 
 assert.deepEqual(parseArguments([]), {
   command: "status",
-  options: { allowEditionDowngrade: false, app: "", bump: "patch", device: "", edition: "", force: false, json: false, pushNotifications: null, noPolicy: false, replaceLegacy: false, verifyServices: false, server: "http://127.0.0.1:8787" }
+  options: { allowEditionDowngrade: false, app: "", bump: "patch", device: "", edition: "", force: false, json: false, pushNotifications: null, noPolicy: false, refreshPolicy: false, replaceLegacy: false, verifyServices: false, server: "http://127.0.0.1:8787" }
 });
 assert.deepEqual(parseArguments(["update", "--device", "phone-1", "--no-policy", "--replace-legacy"]), {
   command: "update",
-  options: { allowEditionDowngrade: false, app: "", bump: "patch", device: "phone-1", edition: "", force: false, json: false, pushNotifications: null, noPolicy: true, replaceLegacy: true, verifyServices: false, server: "http://127.0.0.1:8787" }
+  options: { allowEditionDowngrade: false, app: "", bump: "patch", device: "phone-1", edition: "", force: false, json: false, pushNotifications: null, noPolicy: true, refreshPolicy: false, replaceLegacy: true, verifyServices: false, server: "http://127.0.0.1:8787" }
 });
+assert.equal(parseArguments(["update", "--refresh-policy"]).options.refreshPolicy, true);
 assert.equal(parseArguments(["update", "--app", "instagram"]).options.app, "instagram");
 assert.equal(parseArguments(["update", "--app=youtube"]).options.app, "youtube");
 assert.equal(parseArguments(["update", "--app=snapchat"]).options.app, "snapchat");
@@ -84,7 +85,7 @@ assert.match(
 );
 assert.match(
   phoneSuiteSource,
-  /profileName\(installedLockProfile\)\.includes\(fingerprint\.slice\(0, 12\)\)[\s\S]*?const policyAlreadyCurrent = policyIsInstalled\(policyFingerprint\);[\s\S]*?if \(policyAlreadyCurrent\)[\s\S]*?already installed; leaving it in place/u,
+  /profileName\(installedLockProfile\)\.includes\(fingerprint\.slice\(0, 12\)\)[\s\S]*?const policyAlreadyCurrent = !refreshPolicy && policyIsInstalled\(policyFingerprint\);[\s\S]*?if \(policyAlreadyCurrent\)[\s\S]*?already installed; leaving it in place/u,
   "frequent phone updates must preserve an already-matching supervised policy instead of replacing it"
 );
 const disconnectedWirelessPhone = {
@@ -102,7 +103,7 @@ assert.match(
 );
 assert.match(
   phoneSuiteSource,
-  /!policyIsInstalled\(fingerprint\) && device\.connection !== "wired"[\s\S]*?non-removable supervised policy[\s\S]*?protected supervisor-keybag transaction[\s\S]*?await requirePolicyConnection\(previewFingerprint\);[\s\S]*?"device", "install", "app"/u,
+  /\(refreshPolicy \|\| !policyIsInstalled\(fingerprint\)\) && device\.connection !== "wired"[\s\S]*?non-removable supervised policy[\s\S]*?protected supervisor-keybag transaction[\s\S]*?await requirePolicyConnection\(previewFingerprint\);[\s\S]*?"device", "install", "app"/u,
   "a wireless update must fail before app installation when a changed supervised policy still requires USB"
 );
 assert.equal(parseArguments(["bump", "minor"]).options.bump, "minor");

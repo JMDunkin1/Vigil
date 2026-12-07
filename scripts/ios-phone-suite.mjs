@@ -250,6 +250,7 @@ export function parseArguments(args) {
     pushNotifications: null,
     allowEditionDowngrade: false,
     noPolicy: false,
+    refreshPolicy: false,
     replaceLegacy: false,
     verifyServices: false,
     server: DEFAULT_SERVER
@@ -267,6 +268,7 @@ export function parseArguments(args) {
     else if (value.startsWith("--server=")) options.server = value.slice("--server=".length).replace(/\/+$/, "");
     else if (value === "--no-policy") options.noPolicy = true;
     else if (value === "--push-notifications") options.pushNotifications = validatePushEnvironment(requiredValue(values, ++index, value));
+    else if (value === "--refresh-policy") options.refreshPolicy = true;
     else if (value === "--replace-legacy") options.replaceLegacy = true;
     else if (value === "--allow-edition-downgrade") options.allowEditionDowngrade = true;
     else if (value === "--force") options.force = true;
@@ -1176,6 +1178,9 @@ async function updatePhoneTransaction(selectedOptions) {
   const previousReceipt = await readReceipt(deviceReceiptId);
   const pushNotifications = selectedOptions.pushNotifications ?? previousReceipt?.notificationPushEnvironment ?? "off";
   const { force, replaceLegacy, verifyServices } = selectedOptions;
+  const priorSigning = renewalDecision(previousReceipt, previousReceipt?.release?.sourceFingerprint);
+  const refreshPolicy = selectedOptions.refreshPolicy || (priorSigning.status === "due"
+    && Date.parse(priorSigning.expiresAt) <= Date.now());
   validatePushEnvironment(pushNotifications);
   const [installedBeforeUpdate, profileBeforeUpdate] = await Promise.all([
     devicectlJson(["device", "info", "apps", "--device", device.identifier], toolEnvironment),
@@ -1228,7 +1233,7 @@ async function updatePhoneTransaction(selectedOptions) {
     : "no companion reinstall needed";
   console.log(`Updating ${device.name} to Vigil ${editionLabel(edition)} phone ${release.version} (${release.build}) without rebooting; ${socialUpdateLabel}.`);
   console.log(`Apple toolchain: ${developerDir}`);
-  if (socialAppIds.length === 0 && !includeUrlFilter) {
+  if (socialAppIds.length === 0 && !includeUrlFilter && !refreshPolicy) {
     const current = await phoneStatus(selectedOptions, device, toolEnvironment, edition);
     if (phoneUpdateIsCurrent(current, { pushNotifications, force, replaceLegacy, verifyServices })) {
       await savePhoneRenewalSource(ROOT, deviceReceiptId, release.sourceFingerprint);
@@ -1268,12 +1273,12 @@ async function updatePhoneTransaction(selectedOptions) {
     if (MAINTENANCE_ROOT !== ROOT && !policyIsInstalled(fingerprint)) {
       throw new Error("The live supervised policy differs from the saved renewal release. Run vigil update phone to verify the current policy.");
     }
-    if (!policyIsInstalled(fingerprint) && device.connection !== "wired" && await existingSupervisorKeybagPath()) {
+    if ((refreshPolicy || !policyIsInstalled(fingerprint)) && device.connection !== "wired" && await existingSupervisorKeybagPath()) {
       throw new Error("The companion apps can update wirelessly, but this release must also replace the non-removable supervised policy. Connect the paired iPhone over USB for that protected supervisor-keybag transaction, then rerun the same command.");
     }
   };
   await requirePolicyConnection(previewFingerprint);
-  let preparedPolicy = policyIsInstalled(previewFingerprint)
+  let preparedPolicy = !refreshPolicy && policyIsInstalled(previewFingerprint)
     && previousReceipt?.policyFingerprint === previewFingerprint && previousReceipt.policyArtifactHash
     ? { ...preservedPolicyReceipt(previousReceipt), lockPath: null }
     : await prepareCurrentPolicy(release, preview, toolEnvironment, edition);
@@ -1331,7 +1336,7 @@ async function updatePhoneTransaction(selectedOptions) {
   }
 
   const { policyFingerprint, policyArtifactHash } = preparedPolicy;
-  const policyAlreadyCurrent = policyIsInstalled(policyFingerprint);
+  const policyAlreadyCurrent = !refreshPolicy && policyIsInstalled(policyFingerprint);
   let liveUrlFilterAudit = null;
   if (policyAlreadyCurrent) {
     console.log(`Policy ${policyFingerprint.slice(0, 12)} is already installed; leaving it in place.`);
@@ -3026,6 +3031,7 @@ Options:
   --allow-edition-downgrade  Explicitly permit Enhanced-to-Personal replacement
   --replace-legacy  Remove obsolete Sentinel/Browser/Social/Snapchat apps and retired launcher/YouTube Web Clip profiles
   --force      Bump the release and reinstall even if phone inputs are unchanged
+  --refresh-policy   Reapply the current signed supervised policy
   --verify-services  Open and verify all eight services during the update
   --json       JSON output for fingerprint`);
 }

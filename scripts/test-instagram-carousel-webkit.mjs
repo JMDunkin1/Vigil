@@ -65,6 +65,17 @@ scenarios.push({name:'A tall positioned slide on a profile permalink stays part 
   {action:'fixtureLater()',condition:'fixtureAllowed()'},
   {condition:'fixtureContained()'}
  ]});
+scenarios.push({name:'The profile Back button stays on screen while the backward photo arrow stays hidden',
+ path:'/creator/p/Dump123/',html:html.replace('<main>', '<main><nav><header style="height:45px"><button id="profile-back"><span aria-label="Back">Back</span></button></header></nav>')
+  .replace('</ul></div></div>', '</ul></div><button id="slide-back" aria-label="Go back"></button></div>'),steps:[
+  {condition:boundTrack},
+  {action:"document.scrollingElement.scrollTop=45; window.dispatchEvent(new Event('resize'))",condition:`(() => {
+    const back=document.querySelector('#profile-back'), box=back.getBoundingClientRect();
+    return box.top>=0 && back.contains(document.elementFromPoint(box.left+box.width/2,box.top+box.height/2))
+      && getComputedStyle(document.querySelector('#slide-back')).pointerEvents==='none';
+   })()`},
+  {condition:'fixtureContained()'}
+ ]});
 for(const mode of ['exact','padded','distant','photo-only','legacy','wrong-reference','wrong-parent','wrong-child','missing-module','wrong-track']){
  const allowed=['exact','padded','distant','photo-only','legacy'].includes(mode);
  scenarios.push({name:`Loaded Relay carousel: ${mode}`,path:'/creator/p/Dump123/',

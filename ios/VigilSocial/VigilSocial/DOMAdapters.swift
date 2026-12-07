@@ -3347,7 +3347,7 @@ enum DOMAdapters {
           html[data-vigil-single-reel-kind="p"] :is(article,[role="article"]) :has(> [role="presentation"] ul > li img),
           article [aria-roledescription="carousel" i], [role="article"] [aria-roledescription="carousel" i]
         ) :is(button, [role="button"]):is(
-          [aria-label="Next" i], [aria-label="Previous" i], [aria-label="Next photo" i], [aria-label="Previous photo" i],
+          [aria-label="Next" i], [aria-label="Previous" i], [aria-label="Next photo" i], [aria-label="Previous photo" i], [aria-label="Go back" i],
           :has(:is([aria-label="Next" i], [aria-label="Previous" i], [aria-label="Next photo" i], [aria-label="Previous photo" i]))
         ):not(:has(video, button, [role="button"])):not(:focus-visible) {
           opacity: 0 !important;
@@ -3946,7 +3946,8 @@ enum DOMAdapters {
       };
       const viewerClosingControl = target => {
         const control = target?.closest?.('button, [role="button"], a[href]');
-        if (!pinnedID || !modalContext || !control || inSheet(target)) return null;
+        if (!pinnedID || !control || inSheet(target)) return null;
+        if (!modalContext && !(pinnedKind === 'p' && control.closest('nav header, header nav'))) return null;
         return [control, ...control.querySelectorAll('[aria-label], title')].some(node =>
           /^(close|back|dismiss)( (reel|post|video))?$/i.test(String(node.getAttribute('aria-label') || node.textContent || '').trim())) ? control : null;
       };
@@ -4025,7 +4026,7 @@ enum DOMAdapters {
         if (reelAdvanceControl(event.target)) { cancel(event); return true; }
         // These controls can open on pointer release rather than click. Keep
         // their complete press lifecycle; movement still meets the Reel guard.
-        if (sheetOpeningControl(event.target)) return false;
+        if (sheetOpeningControl(event.target) || viewerClosingControl(event.target)) return false;
         // Instagram's SwipeArea needs the complete start/move/end lifecycle.
         // Vertical movement and navigation to another post remain contained.
         if (allowsCarouselPan(event.target)) return false;
@@ -4110,6 +4111,24 @@ enum DOMAdapters {
         if (!card || alignedPermalinkCards.has(card) || captionRequest || captionViewport
             || (window.visualViewport?.scale || 1) !== 1 || !activeViewer(card) || inSheet(card)) return;
         const viewportTop = window.visualViewport?.offsetTop || 0;
+        // A restored profile scroll offset can align the photo but clip the
+        // entire post header. Include the original Back button before locking.
+        const rootScroller = document.scrollingElement;
+        if (pinnedKind === 'p' && !modalContext && rootScroller?.scrollTop > 0) {
+          const header = card.closest('main,[role="main"]')?.querySelector('nav header:has(button [aria-label="Back" i])');
+          const headerBox = header?.getBoundingClientRect();
+          const offset = headerBox && viewportTop - headerBox.top;
+          if (offset > 0 && headerBox.height > 0 && offset <= headerBox.height + 2 && offset <= rootScroller.scrollTop + 1) {
+            const previous = rootScroller.scrollTop;
+            rootScroller.scrollTo({ top: previous - offset, behavior: 'instant' });
+            if (Math.abs(header.getBoundingClientRect().top - viewportTop) <= 2) {
+              alignedPermalinkCards.add(card);
+              lockedScroll.set(rootScroller, rootScroller.scrollTop);
+              return;
+            }
+            rootScroller.scrollTo({ top: previous, behavior: 'instant' });
+          }
+        }
         const bounds = card.getBoundingClientRect();
         for (let scroller = card.parentElement; scroller; scroller = scroller.parentElement) {
           if (modalContext && !modalContext.contains(scroller)) return;
