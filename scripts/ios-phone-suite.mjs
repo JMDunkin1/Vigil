@@ -250,7 +250,7 @@ export function parseArguments(args) {
     pushNotifications: null,
     allowEditionDowngrade: false,
     noPolicy: false,
-    refreshPolicy: false,
+    refreshPolicy: command === "update" || command === "renew",
     replaceLegacy: false,
     verifyServices: false,
     server: DEFAULT_SERVER
@@ -1273,7 +1273,8 @@ async function updatePhoneTransaction(selectedOptions) {
     if (MAINTENANCE_ROOT !== ROOT && !policyIsInstalled(fingerprint)) {
       throw new Error("The live supervised policy differs from the saved renewal release. Run vigil update phone to verify the current policy.");
     }
-    if ((refreshPolicy || !policyIsInstalled(fingerprint)) && device.connection !== "wired" && await existingSupervisorKeybagPath()) {
+    const needsUsb = !policyIsInstalled(fingerprint) || (refreshPolicy && device.connection !== "wireless");
+    if (needsUsb && device.connection !== "wired" && await existingSupervisorKeybagPath()) {
       throw new Error("The companion apps can update wirelessly, but this release must also replace the non-removable supervised policy. Connect the paired iPhone over USB for that protected supervisor-keybag transaction, then rerun the same command.");
     }
   };
@@ -1341,6 +1342,7 @@ async function updatePhoneTransaction(selectedOptions) {
   if (policyAlreadyCurrent) {
     console.log(`Policy ${policyFingerprint.slice(0, 12)} is already installed; leaving it in place.`);
   } else {
+    phoneProgress("policy-install", "Apply supervised Safari and device settings");
     console.log(`Installing policy ${policyFingerprint.slice(0, 12)}…`);
     await installConfigurationProfileWhenUnlocked(device, preparedPolicy.lockPath, toolEnvironment);
   }
@@ -2144,24 +2146,25 @@ async function installConfigurationProfileWhenUnlocked(device, profilePath, tool
   const deadline = Date.now() + timeoutMilliseconds;
   let announcedLocked = false;
   const supervisorKeybagPath = await existingSupervisorKeybagPath();
+  // Changed policies have already passed the USB preflight. A paired wireless
+  // refresh uses the same supervisor credential and silent-install service.
+  const wirelessRefresh = Boolean(supervisorKeybagPath && device.udid && device.connection === "wireless");
+  const mobileDeviceTool = process.env.PYMOBILEDEVICE3 || join(process.env.VIGIL_DATA_DIR || join(MAINTENANCE_ROOT, "data"),
+    "ios-tools", "pymobiledevice3-venv", "bin", "pymobiledevice3");
   let useProtectedSupervisorInstall = Boolean(device.udid && supervisorKeybagPath);
   while (Date.now() < deadline) {
     try {
-      const command = useProtectedSupervisorInstall ? process.execPath : "xcrun";
-      const args = useProtectedSupervisorInstall
-        ? [
-            APPLY_USB_PROFILE_SCRIPT,
-            "--profile", profilePath,
-            "--udid", device.udid,
-            "--supervisor-keybag", supervisorKeybagPath
-          ]
-        : [
-            "devicectl", "device", "profile", "install",
-            "--device", device.identifier,
-            profilePath,
-            "--type", "configuration",
-            "--replace-existing"
-          ];
+      let command, args;
+      if (wirelessRefresh) {
+        command = mobileDeviceTool;
+        args = ["profile", "install", "--mobdev2", "--udid", device.udid, "--keybag", supervisorKeybagPath, profilePath];
+      } else if (useProtectedSupervisorInstall) {
+        command = process.execPath;
+        args = [APPLY_USB_PROFILE_SCRIPT, "--profile", profilePath, "--udid", device.udid, "--supervisor-keybag", supervisorKeybagPath];
+      } else {
+        command = "xcrun";
+        args = ["devicectl", "device", "profile", "install", "--device", device.identifier, profilePath, "--type", "configuration", "--replace-existing"];
+      }
       const { stdout, stderr } = await execFileAsync(command, args, {
         cwd: ROOT,
         env: toolEnvironment,
@@ -2173,13 +2176,14 @@ async function installConfigurationProfileWhenUnlocked(device, profilePath, tool
       return;
     } catch (error) {
       const detail = `${error?.stdout || ""}\n${error?.stderr || ""}\n${error?.message || error}`;
-      if (useProtectedSupervisorInstall && /paired over USB but is not supervised/iu.test(detail)) {
+      if (!wirelessRefresh && useProtectedSupervisorInstall && /paired over USB but is not supervised/iu.test(detail)) {
         useProtectedSupervisorInstall = false;
         console.log("The iPhone is not supervised, so iOS will transfer the profile for confirmation in Settings.");
         continue;
       }
       if (!/device is locked|MCInstallationErrorDomain error 4009|ProfileError: invalid response \{'Status': 'NotNow'\}/iu.test(detail)) {
-        throw new Error(`Configuration-profile installation failed: ${detail.trim()}`, { cause: error });
+        const recovery = wirelessRefresh ? " Connect the paired iPhone over USB and rerun the standard update." : "";
+        throw new Error(`Configuration-profile installation failed: ${detail.trim()}${recovery}`, { cause: error });
       }
       if (!announcedLocked) {
         console.log("The iPhone is locked. Unlock it and leave its screen awake; Vigil will retry the profile without rebuilding.");

@@ -63,8 +63,11 @@ assert.deepEqual(parseArguments([]), {
 });
 assert.deepEqual(parseArguments(["update", "--device", "phone-1", "--no-policy", "--replace-legacy"]), {
   command: "update",
-  options: { allowEditionDowngrade: false, app: "", bump: "patch", device: "phone-1", edition: "", force: false, json: false, pushNotifications: null, noPolicy: true, refreshPolicy: false, replaceLegacy: true, verifyServices: false, server: "http://127.0.0.1:8787" }
+  options: { allowEditionDowngrade: false, app: "", bump: "patch", device: "phone-1", edition: "", force: false, json: false, pushNotifications: null, noPolicy: true, refreshPolicy: true, replaceLegacy: true, verifyServices: false, server: "http://127.0.0.1:8787" }
 });
+for (const command of ["update", "renew"]) {
+  assert.equal(parseArguments([command]).options.refreshPolicy, true, "ordinary updates must reapply the Safari policy");
+}
 assert.equal(parseArguments(["update", "--refresh-policy"]).options.refreshPolicy, true);
 assert.equal(parseArguments(["update", "--app", "instagram"]).options.app, "instagram");
 assert.equal(parseArguments(["update", "--app=youtube"]).options.app, "youtube");
@@ -103,7 +106,7 @@ assert.match(
 );
 assert.match(
   phoneSuiteSource,
-  /\(refreshPolicy \|\| !policyIsInstalled\(fingerprint\)\) && device\.connection !== "wired"[\s\S]*?non-removable supervised policy[\s\S]*?protected supervisor-keybag transaction[\s\S]*?await requirePolicyConnection\(previewFingerprint\);[\s\S]*?"device", "install", "app"/u,
+  /const needsUsb = !policyIsInstalled\(fingerprint\)[\s\S]*?needsUsb && device\.connection !== "wired"[\s\S]*?non-removable supervised policy[\s\S]*?protected supervisor-keybag transaction[\s\S]*?await requirePolicyConnection\(previewFingerprint\);[\s\S]*?"device", "install", "app"/u,
   "a wireless update must fail before app installation when a changed supervised policy still requires USB"
 );
 assert.equal(parseArguments(["bump", "minor"]).options.bump, "minor");

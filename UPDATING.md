@@ -12,8 +12,9 @@ You do not need to ask an agent or open a chat.
 
 The command shows progress and elapsed time, keeps the complete output in
 `~/Library/Logs/Vigil/updates`, and exits unsuccessfully if verification fails.
-It returns early when the installed app, signing receipt, service verification
-history, current sources and exact live supervised policy are already verified.
+Every phone update reapplies the signed supervised settings for Private Browsing
+and Clear History, then checks the installed profile against the current policy.
+An already-current app can stay installed during this refresh.
 
 Changed updates reuse Xcode's incremental build cache in
 `~/Library/Caches/Vigil/phone-builds`. The first build with an empty cache takes
@@ -25,10 +26,9 @@ validate all four protection levels and verify the exact live supervised policy.
 The Mac checks for signing renewal every 15 minutes starting three days before
 expiry. If your checkout has changed, renewal can use the sources saved by the
 last verified update while the exact supervised policy is still installed.
-If signing has already expired, the updater reapplies the current signed
-supervised policy during renewal. Connect by USB for that installation. To
-refresh those same Safari policy settings on demand, run
-`npm run agent:update:social -- --refresh-policy`.
+Signing renewals use the same policy refresh. For an unchanged policy, a
+wireless refresh requires the paired iPhone’s Wi-Fi device-management service.
+USB also works when that service is unavailable.
 Keep the paired phone reachable and follow any Apple verification prompts.
 After migration, a routine update launches the combined Vigil app once and
 checks that it stays running. The updater verifies the exact live policy and
