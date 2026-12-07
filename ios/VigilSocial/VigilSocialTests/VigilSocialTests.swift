@@ -14377,6 +14377,48 @@ final class VigilSocialTests: XCTestCase {
     #endif
 
     @MainActor
+    func testYouTubeFlaggedCommentAndVideoCardLeaveChannelUsable() async throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: #function))
+        defer { defaults.removePersistentDomain(forName: #function) }
+        let store = SocialWebViewStore(defaults: defaults, fixedService: .youtube, loadInitialPages: false)
+        let webView = store.webView(for: .youtube)
+        webView.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let window = UIWindow(frame: webView.frame)
+        let controller = UIViewController()
+        controller.view.addSubview(webView)
+        window.rootViewController = controller
+        window.isHidden = false
+        defer { webView.navigationDelegate = nil; webView.stopLoading(); window.isHidden = true }
+        webView.loadHTMLString("""
+          <style>yt-page-header-view-model {display:block}</style>
+          <yt-page-header-view-model>EWU Crime Storytime</yt-page-header-view-model>
+          <yt-lockup-view-model id="good">Donut Operator investigates a shooting</yt-lockup-view-model>
+          <yt-lockup-view-model id="bad">Pornhub</yt-lockup-view-model>
+          <ytm-comment-renderer id="comment">OnlyFans</ytm-comment-renderer>
+          <ytm-comment-renderer id="ordinary">Thanks for covering this case.</ytm-comment-renderer>
+          """, baseURL: try XCTUnwrap(URL(string: "https://m.youtube.com/@channel/videos")))
+        for _ in 0..<150 {
+            if store.health[.youtube] == .ready,
+               try await webView.evaluateJavaScript("!document.getElementById('bad') && !document.getElementById('comment')") as? Bool == true { break }
+            try await Task.sleep(for: .milliseconds(60))
+        }
+        let usable = try await webView.evaluateJavaScript("""
+          document.documentElement.dataset.vigilPageVerdict === 'safe'
+            && !!document.getElementById('good') && !!document.getElementById('ordinary')
+            && !document.getElementById('bad') && !document.getElementById('comment')
+          """) as? Bool
+        XCTAssertEqual(usable, true)
+        XCTAssertEqual(store.health[.youtube], .ready)
+
+        _ = try await webView.evaluateJavaScript("document.querySelector('yt-page-header-view-model').textContent = 'Pornhub'")
+        for _ in 0..<100 {
+            if try await webView.evaluateJavaScript("document.documentElement.dataset.vigilPageVerdict === 'sensitive'") as? Bool == true { return }
+            try await Task.sleep(for: .milliseconds(60))
+        }
+        XCTFail("Explicit primary channel content must still be concealed")
+    }
+
+    @MainActor
     func testYouTubeCommentsScrollWithoutCoveringTheWatchPageOrShowingAds() async throws {
         let suite = #function
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

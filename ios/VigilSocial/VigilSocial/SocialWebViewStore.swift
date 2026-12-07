@@ -2176,14 +2176,15 @@ final class SocialWebViewStore: NSObject, ObservableObject {
             ) else { return }
         }
         let truncated = body["wasTruncated"] as? Bool ?? true
+        let youtubeItems = service == .youtube && frame.isMainFrame && body["youtubeItems"] as? Bool == true
         let inspectionKey = TextInspectionKey(documentID: documentID, revision: revision)
         var serviceInspections = textInspections[service] ?? [:]
         serviceInspections = serviceInspections.filter {
             $0.key.documentID != documentID || $0.key == inspectionKey
         }
         var inspection = serviceInspections[inspectionKey]
-            ?? TextInspection(chunks: [:], total: total, wasTruncated: truncated, byteCount: 0)
-        guard inspection.total == total else { return }
+            ?? TextInspection(chunks: [:], total: total, wasTruncated: truncated, youtubeItems: youtubeItems, byteCount: 0)
+        guard inspection.total == total, inspection.youtubeItems == youtubeItems else { return }
         let previousByteCount = inspection.chunks[index]?.utf8.count ?? 0
         let updatedByteCount = inspection.byteCount - previousByteCount + text.utf8.count
         guard updatedByteCount <= 2_100_000 else { return }
@@ -2200,16 +2201,36 @@ final class SocialWebViewStore: NSObject, ObservableObject {
         let classifier = resolvedTextClassifier()
         Task { [weak self] in
             guard let self else { return }
-            let verdict = await classifier.classify(
-                pageText: completeText,
-                wasTruncated: inspection.wasTruncated
-            )
+            var verdict: ContentSafetyVerdict
+            var rejectedItems: [Int] = []
+            if youtubeItems {
+                guard let parts = try? JSONDecoder().decode([String].self, from: Data(completeText.utf8)),
+                      (2...8193).contains(parts.count) else { return }
+                verdict = await classifier.classify(pageText: parts[0], wasTruncated: inspection.wasTruncated)
+                if verdict == .safe {
+                    // Most threads contain only ordinary comments. Inspect them
+                    // in batches and narrow a match to its individual renderer.
+                    for start in stride(from: 1, to: parts.count, by: 32) {
+                        let range = start..<min(start + 32, parts.count)
+                        let batch = parts[range].joined(separator: "\n")
+                        if await classifier.classify(pageText: batch, wasTruncated: inspection.wasTruncated) == .safe { continue }
+                        for index in range {
+                            if await classifier.classify(pageText: parts[index], wasTruncated: inspection.wasTruncated) != .safe {
+                                rejectedItems.append(index - 1)
+                            }
+                        }
+                    }
+                }
+            } else {
+                verdict = await classifier.classify(pageText: completeText, wasTruncated: inspection.wasTruncated)
+            }
             _ = try? await self.webViews[service]?.callAsyncJavaScript(
-                "window.__vigilResolvePageText?.(documentID, revision, verdict);",
+                "window.__vigilResolvePageText?.(documentID, revision, verdict, rejectedItems);",
                 arguments: [
                     "documentID": documentID,
                     "revision": revision,
-                    "verdict": verdict.rawValue
+                    "verdict": verdict.rawValue,
+                    "rejectedItems": rejectedItems
                 ],
                 in: frame,
                 contentWorld: .page
@@ -2680,6 +2701,7 @@ private struct TextInspection {
     var chunks: [Int: String]
     let total: Int
     let wasTruncated: Bool
+    let youtubeItems: Bool
     var byteCount: Int
 }
 

@@ -1635,7 +1635,7 @@ enum DOMAdapters {
     ) -> String {
         authenticationDocumentGuard(for: service, body:
             (contentSafetyEnabled
-                ? frameSafetyScript(audioEnabled: audioEnabled)
+                ? frameSafetyScript(audioEnabled: audioEnabled, service: service)
                 : instagramStableCompatibilityScript(audioEnabled: audioEnabled))
             + frameRoutePolicyGuard(for: service)
             + controlsScript(for: service, informationalAccounts: informationalAccounts)
@@ -1826,12 +1826,12 @@ enum DOMAdapters {
         """#.replacingOccurrences(of: "GUARDED_BODY", with: body)
     }
 
-    static func frameSafetyScript(audioEnabled: Bool) -> String {
+    static func frameSafetyScript(audioEnabled: Bool, service: SocialService? = nil) -> String {
         // Document-start compatibility can fail before installing the gate.
         // Common inspection must capture a real gate before it can pause an
         // unclassified video; otherwise that pause rejects Snapchat's native
         // play promise and the site immediately removes the received Snap.
-        earlyMediaGate(audioEnabled: audioEnabled) + common(audioEnabled: audioEnabled)
+        earlyMediaGate(audioEnabled: audioEnabled) + common(audioEnabled: audioEnabled, service: service)
     }
 
     static func installedFrameSafetyScript(
@@ -1842,7 +1842,7 @@ enum DOMAdapters {
         authenticationDocumentGuard(
             for: service,
             body: contentSafetyEnabled
-                ? frameSafetyScript(audioEnabled: audioEnabled)
+                ? frameSafetyScript(audioEnabled: audioEnabled, service: service)
                 : instagramStableCompatibilityScript(audioEnabled: audioEnabled)
         )
     }
@@ -5827,7 +5827,7 @@ enum DOMAdapters {
             .replacingOccurrences(of: "ROOT_REGISTRY_FACTORY", with: rootRegistryFactory)
     }
 
-    private static func common(audioEnabled: Bool) -> String {
+    private static func common(audioEnabled: Bool, service: SocialService?) -> String {
         let preference = audioEnabled ? "true" : "false"
         return #"""
         (() => {
@@ -6586,9 +6586,23 @@ enum DOMAdapters {
             let textRevision = 0;
             let textInspectionTimer = 0;
             let lastTextInspectionAt = 0;
+            // Keep secondary user-generated items separate from the current
+            // video and channel. A rejected item can then be removed on its own.
+            const youtubeItemSelector = 'ytm-comment-renderer, ytd-comment-renderer, ytm-comment-view-model, '
+              + 'ytd-comment-view-model, yt-comment-view-model, yt-comment-teaser-carousel-item-view-model, '
+              + 'ytm-comments-entry-point-teaser-renderer, comments-entry-point-teaser-view-model, '
+              + 'ytm-comments-entry-point-header-renderer, ytm-rich-item-renderer, ytd-rich-item-renderer, '
+              + 'ytm-video-with-context-renderer, ytm-compact-video-renderer, ytd-compact-video-renderer, '
+              + 'ytm-playlist-video-renderer, ytd-video-renderer, yt-lockup-view-model';
+            const scopeYouTubeItems = YOUTUBE_ITEM_INSPECTION && window === window.top
+              && ['m.youtube.com', 'www.youtube.com', 'youtube.com'].includes(location.hostname);
+            let inspectedYouTubeItems = [];
             const extractPageText = (limit) => {
               if (!document.body) return { text: '', wasTruncated: false };
               const pieces = [];
+              const groups = new Map();
+              const page = [];
+              inspectedYouTubeItems = [];
               let length = 0;
               let wasTruncated = false;
               for (const inspectionRoot of inspectionRoots) {
@@ -6604,17 +6618,32 @@ enum DOMAdapters {
                   }
                 });
                 for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-                  const value = String(node.nodeValue || '').replace(/\s+/g, ' ').trim();
+                  let value = String(node.nodeValue || '').replace(/\s+/g, ' ').trim();
                   if (!value) continue;
                   if (length + value.length + 1 > limit) {
-                    pieces.push(value.slice(0, Math.max(0, limit - length)));
+                    value = value.slice(0, Math.max(0, limit - length));
                     wasTruncated = true;
-                    break;
                   }
                   pieces.push(value);
+                  if (scopeYouTubeItems) {
+                    const item = node.parentElement.closest(youtubeItemSelector);
+                    if (item) {
+                      if (!groups.has(item)) groups.set(item, []);
+                      groups.get(item).push(value);
+                    } else page.push(value);
+                  }
                   length += value.length + 1;
+                  if (wasTruncated) break;
                 }
                 if (wasTruncated) break;
+              }
+              if (groups.size && groups.size <= 8192) {
+                const parts = [page, ...groups.values()].map(nodes => nodes.join('\n'));
+                const encoded = JSON.stringify(parts);
+                if (encoded.length <= 32 * 24000) {
+                  inspectedYouTubeItems = [...groups.keys()];
+                  return { text: encoded, wasTruncated, youtubeItems: true };
+                }
               }
               return { text: pieces.join('\n'), wasTruncated };
             };
@@ -6629,7 +6658,7 @@ enum DOMAdapters {
               for (let index = 0; index < total; index += 1) {
                 bridge({
                   type: 'pageText', documentID, revision, index, total,
-                  wasTruncated: extracted.wasTruncated,
+                  wasTruncated: extracted.wasTruncated, youtubeItems: extracted.youtubeItems === true,
                   text: extracted.text.slice(index * chunkLength, (index + 1) * chunkLength)
                 });
               }
@@ -6853,10 +6882,11 @@ enum DOMAdapters {
               requestBackgroundWork();
             };
 
-            window.__vigilResolvePageText = (resolvedDocumentID, revision, verdict) => {
+            window.__vigilResolvePageText = (resolvedDocumentID, revision, verdict, rejectedItems = []) => {
               if (String(resolvedDocumentID) !== documentID) return;
               if (String(revision) !== String(textRevision)) return;
               if (['safe', 'sensitive', 'unknown'].includes(verdict)) {
+                for (const index of rejectedItems) inspectedYouTubeItems[index]?.remove();
                 document.documentElement.dataset.vigilPageVerdict = verdict;
                 if (verdict === 'sensitive') stopAllMediaForPage();
                 else refreshPlaybackGates();
@@ -7199,6 +7229,7 @@ enum DOMAdapters {
           }
         })();
         """#.replacingOccurrences(of: "AUDIO_PREFERENCE", with: preference)
+            .replacingOccurrences(of: "YOUTUBE_ITEM_INSPECTION", with: service == .youtube ? "true" : "false")
             .replacingOccurrences(of: "ROOT_REGISTRY_FACTORY", with: rootRegistryFactory)
     }
 
@@ -9521,7 +9552,9 @@ enum DOMAdapters {
       const healthContentSelector = [
         'video', 'ytm-player', 'ytm-rich-item-renderer', 'ytm-video-with-context-renderer',
         'ytm-compact-video-renderer', 'ytm-playlist-video-renderer', 'ytm-channel-renderer',
-        'ytm-item-section-renderer', 'ytm-single-column-watch-next-results-renderer'
+        'ytm-item-section-renderer', 'ytm-single-column-watch-next-results-renderer',
+        'yt-page-header-renderer', 'yt-page-header-view-model', 'ytm-c4-tabbed-header-renderer',
+        'yt-lockup-view-model', 'ytd-rich-item-renderer', 'ytd-channel-video-player-renderer'
       ].join(', ');
       const youtubeTopbarSelector = 'ytm-header, ytm-mobile-topbar-renderer, ytm-masthead';
       const youtubeNavigationSelector =
@@ -9617,15 +9650,6 @@ enum DOMAdapters {
           publishHealth('ready');
           return;
         }
-        const text = String(document.body?.innerText || '').toLowerCase();
-        if (healthTextSignalPattern.test(text)) {
-          blankStartedAt = 0;
-          publishHealth(
-            'unsupported',
-            'Google rejected embedded WebKit sign-in. This authentication path is unavailable in the YouTube companion.'
-          );
-          return;
-        }
         const content = route === 'watch'
           ? mainVideo()
             || firstVisibleYouTubeElement(youtubePlayerSelector)
@@ -9646,6 +9670,15 @@ enum DOMAdapters {
         if (content || savedVideosSurface()) {
           blankStartedAt = 0;
           publishHealth('ready', '');
+          return;
+        }
+        const text = String(document.body?.innerText || '').toLowerCase();
+        if (healthTextSignalPattern.test(text)) {
+          blankStartedAt = 0;
+          publishHealth(
+            'unsupported',
+            'Google rejected embedded WebKit sign-in. This authentication path is unavailable in the YouTube companion.'
+          );
           return;
         }
         if (signIn) {
