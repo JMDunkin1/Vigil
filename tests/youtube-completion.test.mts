@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
 const source = await readFile(new URL('../extension/youtube-limits.js', import.meta.url), 'utf8');
-const screenSource = source.slice(source.indexOf('  function updateFinishedScreen()'), source.indexOf('  function updateHeldPlayer()'));
+const screenSource = source.slice(source.indexOf('  const savedAvatars ='), source.indexOf('  function updateHeldPlayer()'));
 const renderSource = source.slice(source.indexOf('  function render()'), source.indexOf('  const sample ='));
 const ids = ['video000000', 'video000001', 'video000002', 'video000003'];
 function fixture(bodyReady = true) {
@@ -31,7 +31,7 @@ function fixture(bodyReady = true) {
   const initial = { day: '2026-10-28', slots: ids.map(videoId => ({ videoId, title: videoId, locked: false, removed: false })),
     usedMs: 0, grace: { status: 'unused', usedMs: 0, videoId: null }, external: [] };
   const api = runInNewContext(`let state = initial, finishedScreen, finishedSignature = '', id = '', playing = false, lease, settlingPlayback = false, watchLaterSnapshot;
-    const topFrame = true, verifiedWatchPages = new Set(), currentID = () => id;
+    const accountFetch = async () => ({ok:false}), topFrame = true, verifiedWatchPages = new Set(), currentID = () => id;
     ${screenSource}
     ${renderSource}
     ({update: updateFinishedScreen, render, state: () => state, set: value => {state = value;}, route: value => {id = value;},
@@ -75,6 +75,25 @@ test('four saved videos show their thumbnails and titles alongside the remaining
   assert.equal(f.content().children[0].children.length, 1);
   assert.equal(f.panel.attributes.has('data-duplicate-status'), true);
 });
+test('saved cards resolve the creator photo from YouTube channel metadata and reuse the request', async () => {
+  const requests: string[] = [];
+  const photo = 'https://yt3.googleusercontent.com/ytc/fixture';
+  const accountFetch = async (path: string) => {
+    requests.push(path);
+    if (path.startsWith('/watch?')) return {ok: true, text: async () =>
+      'var ytInitialPlayerResponse = ' + JSON.stringify({videoDetails: {videoId: ids[0], channelId: 'UC' + 'a'.repeat(22)}})};
+    return {ok: true, text: async () => '<meta property="og:image" content="' + photo + '">'};
+  };
+  const parser = source.slice(source.indexOf('  function jsonAfter('), source.indexOf('  function youtubePageConfiguration('));
+  const resolve = runInNewContext(parser + screenSource + '\nsavedChannelAvatar', {accountFetch, AbortSignal});
+  assert.equal(await resolve(ids[0]), photo);
+  assert.equal(await resolve(ids[0]), photo);
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1], '/channel/UC' + 'a'.repeat(22));
+  const f = fixture(); f.api.render();
+  assert.ok(f.cards().every(card => card.children[1].children.some(node => node.className === 'avatar')));
+});
+
 test('time exhaustion takes priority with any number of saves and on saved or verified external routes', () => {
   for (const saves of [0, 1, 4]) {
     const f = fixture(), state = f.api.state();

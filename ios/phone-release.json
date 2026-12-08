@@ -1,36 +1,36 @@
 {
   "schemaVersion": 3,
-  "version": "0.3.305",
-  "build": 308,
+  "version": "0.3.307",
+  "build": 310,
   "sourceFingerprints": {
-    "personal": "6f0e6d12c16cd156fd44ed37e39b75ef4ec6e82828248b21eff051a42a8e45c2",
+    "personal": "c7d52c963ec0968a3046c726f6119efc14723aa8932d00ba0ea27cf606a213bc",
     "enhanced": "33c130da2542d9371f096f10b7c54e9d19cb3f7fafbbbb750be7b501ec3bd51b"
   },
-  "releasedAt": "2026-12-07T03:16:59.447Z",
+  "releasedAt": "2026-12-08T18:16:14.826Z",
   "apps": {
     "instagram": {
-      "version": "0.3.279",
-      "build": 282,
-      "sourceFingerprint": "94ec8cbbce1576962590c658d10f5deb7f6c3ffdb5e177c09d8e793837d1e7a7",
-      "releasedAt": "2026-12-07T03:16:59.447Z"
+      "version": "0.3.281",
+      "build": 284,
+      "sourceFingerprint": "5cd22fa321d7a1bede690666309003fcd3de84f7e6d36458ffb9afbb7b1b7410",
+      "releasedAt": "2026-12-08T18:16:14.826Z"
     },
     "youtube": {
-      "version": "0.3.276",
-      "build": 279,
-      "sourceFingerprint": "dbcbf68b3d58ff39d7c7433827990b8d0383dde2875995a55927a666078698a9",
-      "releasedAt": "2026-12-07T03:16:59.447Z"
+      "version": "0.3.278",
+      "build": 281,
+      "sourceFingerprint": "09804f518dd25c7b352580531986b2b87a86b513254d2e860fbcc1dd9a75a3cd",
+      "releasedAt": "2026-12-08T18:16:14.826Z"
     },
     "snapchat": {
-      "version": "0.1.206",
-      "build": 207,
-      "sourceFingerprint": "a32f6fa7133ae4ba828aeb7aa1510b0898944f2716719fc7edb4b849ce229c53",
-      "releasedAt": "2026-12-07T03:16:59.447Z"
+      "version": "0.1.208",
+      "build": 209,
+      "sourceFingerprint": "b1410945f708228e9bda61bfd48a08271f8001d35c7641682c706d62849de35b",
+      "releasedAt": "2026-12-08T18:16:14.826Z"
     },
     "linkedin": {
-      "version": "0.1.197",
-      "build": 198,
-      "sourceFingerprint": "f82cb8ef9e68df0ea58fc7fd7da7b3b24db08d255925a3aa0c8edb7afb94a189",
-      "releasedAt": "2026-12-07T03:16:59.447Z"
+      "version": "0.1.199",
+      "build": 200,
+      "sourceFingerprint": "ce7d593dcaa6db07a26af67d9bfe33e31907b06d2e594f6942ae36d2c8411a36",
+      "releasedAt": "2026-12-08T18:16:14.826Z"
     }
   }
 }

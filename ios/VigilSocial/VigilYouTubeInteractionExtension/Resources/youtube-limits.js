@@ -573,13 +573,14 @@
       if (video) {
         if (!/^[\w-]{11}$/.test(video.videoId || '')) throw new Error('Could not read a Watch Later entry. Please try again.');
         const channel = textOf(video.shortBylineText || video.longBylineText).trim().slice(0, 150);
+        const channelId = (video.shortBylineText || video.longBylineText)?.runs?.[0]?.navigationEndpoint?.browseEndpoint?.browseId;
         const duration = textOf(video.lengthText).trim();
         const images = video.thumbnail?.thumbnails;
         const thumbnail = Array.isArray(images) && images.findLast(image => typeof image?.url === 'string'
           && ['vi', 'vi_webp'].some(path => image.url.startsWith(`https://i.ytimg.com/${path}/${video.videoId}/`)))?.url;
         const watchStatus = thumbnailWatchStatus(video, duration);
         cards.push({ videoId: video.videoId, title: textOf(video.title).trim().slice(0, 200) || video.videoId,
-          ...(channel ? { channel } : {}), ...(/^\d+(?::\d{2}){1,2}$/.test(duration) ? { duration } : {}),
+          ...(/^UC[\w-]{22}$/.test(channelId || '') ? { channelId } : {}), ...(channel ? { channel } : {}), ...(/^\d+(?::\d{2}){1,2}$/.test(duration) ? { duration } : {}),
           ...(thumbnail ? { thumbnail } : {}),
           ...(watchStatus ? { watchStatus } : {}),
           ...(editing ? { removal: watchLaterRemoval(video) } : {}) });
@@ -1166,6 +1167,33 @@
       if (last.nextElementSibling !== feedEnd) last.after(feedEnd);
     }
   }
+  const savedAvatars = new Map();
+  function savedChannelAvatar(videoId, channelId) {
+    const key = channelId || videoId;
+    if (!savedAvatars.has(key)) {
+      const read = async () => {
+        const options = () => ({ credentials: 'omit', signal: AbortSignal.timeout(8000) });
+        // The local slots can render before playlist bylines arrive. Resolve
+        // just the public metadata for that save, without starting a player.
+        if (!channelId) {
+          const watch = await accountFetch('/watch?v=' + encodeURIComponent(videoId), options());
+          if (!watch.ok) return '';
+          const player = jsonAfter(await watch.text(), /ytInitialPlayerResponse\s*=\s*(?=\{|JSON\.parse\()/);
+          if (player?.videoDetails?.videoId !== videoId) return '';
+          channelId = player.videoDetails.channelId;
+        }
+        if (!/^UC[\w-]{22}$/.test(channelId || '')) return '';
+        const response = await accountFetch('/channel/' + channelId, options());
+        if (!response.ok) return '';
+        const html = await response.text();
+        const image = html.match(/<meta\s+property=["']og:image["']\s+content=["']([^"']+)["']/i)?.[1];
+        return /^https:\/\/yt3\.(?:ggpht|googleusercontent)\.com\//.test(image || '') ? image : '';
+      };
+      if (savedAvatars.size >= 16) savedAvatars.delete(savedAvatars.keys().next().value);
+      savedAvatars.set(key, read().catch(() => ''));
+    }
+    return savedAvatars.get(key);
+  }
   function updateFinishedScreen() {
     if (!topFrame || !document.documentElement) return;
     const full = Boolean(state?.watchLaterOverflow || state?.slots?.filter(Boolean).length === 4);
@@ -1197,7 +1225,9 @@
         main{--heading-size:clamp(22px,3.5vw,28px);max-width:1920px;margin:0 auto;color:var(--vigil-finished-text,#f1f1f1);
           animation:vigil-content-in 300ms cubic-bezier(.2,0,0,1) both}
         .brand{min-height:44px;font-size:16px;font-weight:600;letter-spacing:-.2px}
-        .brand-label{border:0;background:transparent;color:inherit;font:inherit;padding:0;min-height:44px;cursor:pointer}
+        .brand-label::before{content:"";display:inline-block;width:25px;height:18px;margin-right:8px;vertical-align:-3px;border-radius:5px;background:#f03}
+        .brand-label::after{content:"";position:absolute;left:8px;top:50%;width:9px;height:10px;transform:translateY(-50%);background:white;clip-path:polygon(0 0,100% 50%,0 100%)}
+        .brand-label{position:relative;border:0;background:transparent;color:inherit;font:inherit;padding:0;min-height:44px;cursor:pointer}
         .brand-label:focus-visible{outline:2px solid var(--vigil-finished-focus,#3ea6ff);outline-offset:4px;border-radius:4px}
         h1{margin:12px 0 24px;font-size:var(--heading-size);font-weight:650;line-height:1.2}
         .cards{display:grid;grid-template-columns:var(--vigil-home-columns,repeat(auto-fill,minmax(min(100%,300px),1fr)));column-gap:16px;row-gap:0}
@@ -1210,7 +1240,10 @@
         .card-status{color:#fff;font:500 14px/1.4 Roboto,Arial,sans-serif}
         .poster[data-in-progress] .card-status{position:absolute;z-index:1;top:8px;left:8px;padding:2px 6px;border-radius:4px;background:#000d;pointer-events:none}
         .duration{position:absolute;right:8px;bottom:8px;padding:2px 5px;border-radius:3px;background:#000d;color:#fff;font:600 12px/1.3 Roboto,Arial,sans-serif}
-        .card-copy{display:block;padding:10px 0 14px}
+        .card-copy{display:grid;grid-template-columns:36px minmax(0,1fr);grid-template-rows:auto auto;column-gap:10px;padding:10px 0 14px}
+        .card-copy .title,.card-copy .byline{grid-column:2}
+        .avatar{grid-column:1;grid-row:1 / span 2;align-self:start;position:relative;display:grid;place-items:center;width:36px;height:36px;border-radius:50%;overflow:hidden;background:var(--vigil-finished-raised,#444);color:inherit;font-size:14px;font-weight:600}
+        .avatar img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
         .title{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere;font-size:16px;font-weight:600;line-height:1.3}
         .byline{display:block;margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--vigil-finished-secondary,#aaa);font-size:14px}
         @keyframes vigil-content-in{from{opacity:0}to{opacity:1}}
@@ -1257,7 +1290,7 @@
     // Keep the existing cards throughout polls that only change playback counters.
     const signature = JSON.stringify([state.day, timeFinished, slots.map((slot, index) => [
       slot.videoId, slot.title, Boolean(slot.completed), slot.completed ? false : slot.removed,
-      details[index]?.channel, details[index]?.duration, details[index]?.thumbnail, statuses[index]
+      details[index]?.channelId, details[index]?.channel, details[index]?.duration, details[index]?.thumbnail, statuses[index]
     ])]);
     if (signature === finishedSignature) { finishedScreen.hidden = false; return; }
     finishedSignature = signature;
@@ -1309,6 +1342,16 @@
         const byline = document.createElement('span'); byline.className = 'byline'; byline.textContent = channel;
         copy.append(byline);
       }
+      const avatar = document.createElement('span'); avatar.className = 'avatar';
+      avatar.setAttribute('aria-hidden', 'true');
+      avatar.textContent = (channel || '').trim().slice(0, 1).toUpperCase();
+      copy.append(avatar);
+      void savedChannelAvatar(slot.videoId, details[index]?.channelId).then(url => {
+        if (!url || !avatar.isConnected) return;
+        const image = document.createElement('img'); image.alt = ''; image.decoding = 'async';
+        image.referrerPolicy = 'no-referrer'; image.addEventListener('error', () => image.remove());
+        image.src = url; avatar.append(image);
+      });
       if (inactive) {
         card.setAttribute('data-inactive', '');
         item.setAttribute('aria-label', `${title.textContent} · ${statuses[index]}`);
