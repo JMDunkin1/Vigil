@@ -118,32 +118,35 @@ test('the existing grace allows only its current video and never offers other sa
   state.grace.usedMs = 1200000;
   f.api.route(ids[0]); f.api.update(); assert.equal(f.api.screen().hidden, false);
 });
-test('watched cards keep their position and the final grid remains visible with four disabled cards', () => {
+test('watched cards keep their position and stay playable while watch time remains', () => {
   const f = fixture(); f.api.update(); assert.equal(f.links().length, 4);
   const state = f.api.state(); state.slots[0].completed = true;
-  f.api.update(); assert.equal(f.links().length, 3);
-  assert.deepEqual(f.cards().map(card => card.attributes.has('data-inactive')), [true, false, false, false]);
+  f.api.update(); assert.equal(f.links().length, 4);
+  assert.deepEqual(f.cards().map(card => card.attributes.has('data-inactive')), [false, false, false, false]);
   assert.equal(f.cards()[0].children[0].querySelector('img'), undefined);
-  assert.deepEqual(f.links().map(card => card.href), ids.slice(1).map(id => '/watch?v=' + id));
-  f.api.route(ids[0]); f.api.verify(ids[0]); f.api.update();
-  assert.equal(f.api.screen().hidden, false, 'a cached check cannot reopen a finished save');
-  f.api.play(ids[0]); f.api.update();
-  assert.equal(f.api.screen().hidden, true, 'the existing lease can still play the ending');
-  f.api.play(null);
+  assert.deepEqual(f.links().map(card => card.href), ids.map(id => '/watch?v=' + id));
+  f.api.route(ids[0]); f.api.update();
+  assert.equal(f.api.screen().hidden, true, 'a watched save can reopen without an active lease');
+  f.api.route('');
   for (const slot of state.slots) slot.completed = true;
   for (const grace of ['unused', 'ended']) {
     state.grace.status = grace;
     f.api.update(); assert.equal(f.heading(), 'Today’s saved videos');
     assert.deepEqual(f.content().children.map(child => child.tag), ['div', 'h1', 'div']);
-    assert.equal(f.links().length, 0);
+    assert.equal(f.links().length, grace === 'ended' ? 0 : 4);
     assert.deepEqual(f.cards().map(card => card.children[0].children.map(child => child.textContent)), Array(4).fill(['Watched']));
   }
 });
-test('an account-watched save is disabled even with an existing external grant', () => {
+test('an account-watched save stays playable and a removed save stays disabled', () => {
   const f = fixture(), state = f.api.state();
   f.api.playlist({ day: state.day, cards: [{ videoId: ids[0], watchStatus: 'watched' }] });
-  state.external = [ids[0]];
-  f.api.route(ids[0]); f.api.verify(ids[0]); f.api.update();
+  f.api.update();
+  assert.equal(f.cards()[0].tag, 'a');
+  assert.equal(f.cards()[0].children[0].children[0].textContent, 'Watched');
+  f.api.route(ids[0]); f.api.update();
+  assert.equal(f.api.screen().hidden, true);
+  state.slots[0].removed = true;
+  f.api.update();
   assert.equal(f.api.screen().hidden, false);
   assert.equal(f.cards()[0].tag, 'div');
   assert.equal(f.cards()[0].children[0].querySelector('img'), undefined);

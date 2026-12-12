@@ -171,12 +171,10 @@ export function youtubeAction(state: VigilState, input: YouTubeRequest, now = ne
     case "search":
     case "external":
       if (!id) return result(false, "Invalid video.");
-      if (day.completedIds?.includes(id)) return result(false, "You’ve finished this video today.");
       if (!day.external.includes(id)) day.external.push(id);
       return result();
     case "save": {
       if (!id) return result(false, "Invalid video.");
-      if (day.completedIds?.includes(id) && !slot) return result(false, "You’ve finished this video today.");
       if (slot) { slot.removed = false; return result(); }
       if (day.watchLaterOverflow) return result(false, YOUTUBE_USED);
       let index = day.slots.indexOf(null);
@@ -187,7 +185,8 @@ export function youtubeAction(state: VigilState, input: YouTubeRequest, now = ne
       }
       if (index < 0) return result(false, day.slots.every((item) => item?.locked) ? YOUTUBE_USED : YOUTUBE_FULL);
       day.slots[index] = { videoId: id, title: String(input.title || id).slice(0, 200),
-        locked: (day.played[id] || 0) > 15_000, removed: false };
+        locked: (day.played[id] || 0) > 15_000, removed: false,
+        ...(day.completedIds?.includes(id) ? { completed: true } : {}) };
       return result();
     }
     case "remove": {
@@ -254,7 +253,6 @@ export function youtubeAction(state: VigilState, input: YouTubeRequest, now = ne
         day.grace.status = "ended";
       }
       if (day.grace.status === "ended") return result(false, YOUTUBE_TIME);
-      if (day.completedIds?.includes(id)) return result(false, "You’ve finished this video today.");
       if ((!slot || slot.removed) && !day.external.includes(id)) return result(false, "Save this video to Watch Later before playing.");
       if (input.action === "check") return result();
       if (day.lease) return result(false, "Pause playback in the other tab or device first.");

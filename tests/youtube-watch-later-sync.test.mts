@@ -60,7 +60,9 @@ test('first reconciliation imports existing saves and preserves locked, removed 
   assert.equal(reply.slots[0]!.completed, true);
   assert.equal(reply.slots[0]!.removed, false);
   assert.equal(reply.usedMs, 72000);
-  assert.equal(f.act({ action: 'start', videoId: ids[0], client: 'app' }).ok, false);
+  const replay = f.act({ action: 'start', videoId: ids[0], client: 'app' });
+  assert.ok(replay.lease);
+  assert.equal(f.act({ action: 'settle', leaseId: replay.lease.id, playedMs: 1000, client: 'app' }).usedMs, 73000);
   f.sync([]);
   assert.equal(f.act({ action: 'save', videoId: ids[4] }).ok, false, 'a removed remote entry cannot refund a used slot');
 });

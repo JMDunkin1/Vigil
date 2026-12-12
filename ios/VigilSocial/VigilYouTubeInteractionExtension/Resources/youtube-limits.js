@@ -1202,10 +1202,8 @@
     const grace = state?.grace;
     const timeFinished = Boolean(state && (grace?.status === 'ended'
       || state.usedMs >= 7200000 && !(grace?.status === 'active' && grace.usedMs < 1200000 && grace.videoId === id)));
-    const completed = slot?.completed || state?.completedIds?.includes(id)
-      || watchLaterSnapshot?.day === state?.day && watchLaterSnapshot?.cards.some(card => card.videoId === id && card.watchStatus === 'watched');
     const permittedWatch = Boolean(id && (playing && !settlingPlayback && lease?.videoId === id
-      || !completed && (slot && !slot.removed || state?.external?.includes(id) || verifiedWatchPages.has(`${state?.day}:${id}`))));
+      || slot && !slot.removed || state?.external?.includes(id) || verifiedWatchPages.has(`${state?.day}:${id}`)));
     const gated = timeFinished || full && !permittedWatch;
     document.documentElement.toggleAttribute('data-vigil-saves-finished', gated);
     document.documentElement.toggleAttribute('data-vigil-saves-full', full);
@@ -1289,7 +1287,7 @@
     });
     // Keep the existing cards throughout polls that only change playback counters.
     const signature = JSON.stringify([state.day, timeFinished, slots.map((slot, index) => [
-      slot.videoId, slot.title, Boolean(slot.completed), slot.completed ? false : slot.removed,
+      slot.videoId, slot.title, slot.removed,
       details[index]?.channelId, details[index]?.channel, details[index]?.duration, details[index]?.thumbnail, statuses[index]
     ])]);
     if (signature === finishedSignature) { finishedScreen.hidden = false; return; }
@@ -1308,7 +1306,7 @@
     const list = document.createElement('div'); list.className = 'cards'; list.setAttribute('role', 'list');
     const cards = slots.map((slot, index) => {
       const item = document.createElement('div'); item.setAttribute('role', 'listitem');
-      const inactive = statuses[index] === 'Watched' || slot.removed;
+      const inactive = timeFinished || slot.removed;
       const card = document.createElement(inactive ? 'div' : 'a'); card.className = 'card';
       const poster = document.createElement('span'); poster.className = 'poster';
       const copy = document.createElement('span'); copy.className = 'card-copy';
@@ -1544,15 +1542,6 @@
   }, true);
   document.addEventListener('click', event => {
     if (replayingSave || !event.isTrusted || !(event.target instanceof Element)) return;
-    const link = event.target.closest('a[href]');
-    const linkedId = link && idFrom(link.href);
-    const card = event.target.closest(nativeCardSelector);
-    if (linkedId && (state?.completedIds?.includes(linkedId) || link.closest('[data-vigil-native-progress="watched"]')
-        || link.querySelector('[data-vigil-native-progress="watched"]') || card?.querySelector('[data-vigil-native-progress="watched"]'))) {
-      event.preventDefault(); event.stopImmediatePropagation();
-      show('You’ve finished this video today.');
-      return;
-    }
     // A deliberate search result uses watch time without allocating Watch Later.
     // Persist the grant before same-tab navigation can tear down this bridge.
     const resultCard = event.target.closest('ytm-video-with-context-renderer,ytm-video-renderer,ytd-video-renderer,yt-lockup-view-model');

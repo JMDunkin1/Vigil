@@ -204,8 +204,9 @@ test('natural completion persists per saved video without spending or freeing an
   assert.equal(reply.slots[0]!.completed, true);
   assert.equal(reply.slots[1]!.completed, undefined);
   assert.equal(reply.slots.filter(Boolean).length, 4);
-  assert.equal(act({ action: 'check', videoId: ids[0] }).ok, false);
-  assert.equal(act({ action: 'start', videoId: ids[0] }).ok, false);
+  assert.equal(act({ action: 'check', videoId: ids[0] }).ok, true);
+  play(ids[0], 1000);
+  assert.equal(act({ action: 'status' }).usedMs, reply.usedMs + 1000);
   assert.equal(act({ action: 'check', videoId: ids[1] }).ok, true);
   const restored = structuredClone(state);
   assert.equal(youtubeAction(restored, { action: 'status' }, new Date('2026-09-07T17:00:00Z')).slots[0]!.completed, true);
@@ -221,7 +222,7 @@ test('pausing or an invalid completion settlement cannot mark a saved video fini
   assert.equal(act({ action: 'status' }).slots[0]!.completed, undefined);
 });
 
-test('watched cards deny replay through old grants, playlist edits and reloads until the daily reset', () => {
+test('watched status survives reload and replay still requires ordinary access', () => {
   const { act, state } = setup();
   const day = act({ action: 'external', videoId: ids[0] }).day;
   act({ action: 'watch-later-sync', day, revision: 0, complete: true, accountKey: 'a'.repeat(64),
@@ -231,12 +232,16 @@ test('watched cards deny replay through old grants, playlist edits and reloads u
   assert.equal(act({ action: 'check', videoId: ids[1] }).ok, true);
   act({ action: 'remove', videoId: ids[0] });
   act({ action: 'watched-thumbnails', day, videoIds: [ids[2]] });
-  for (const videoId of [ids[0], ids[2]]) {
-    for (const action of ['search', 'external', 'check', 'start']) {
-      assert.equal(youtubeAction(structuredClone(state), { action, videoId, client: 'new-tab' },
-        new Date('2026-09-07T17:00:00Z')).ok, false);
-    }
-  }
+  const restored = structuredClone(state);
+  const reopen = (action: string, videoId: string) => youtubeAction(restored, { action, videoId, client: 'new-tab' },
+    new Date('2026-09-07T17:00:00Z'));
+  assert.equal(reopen('check', ids[0]).ok, true, 'existing external grant survives');
+  assert.equal(reopen('check', ids[2]).ok, false, 'watched status alone grants no access');
+  assert.equal(reopen('start', ids[2]).ok, false);
+  assert.equal(reopen('search', ids[2]).ok, true);
+  assert.equal(reopen('external', ids[2]).ok, true);
+  assert.equal(reopen('save', ids[2]).slots.find(slot => slot?.videoId === ids[2])?.completed, true);
+  assert.ok(reopen('start', ids[2]).lease);
   const tomorrow = new Date('2026-09-08T17:00:00Z');
   assert.equal(youtubeAction(state, { action: 'watched-thumbnails', day, videoIds: [ids[0]] }, tomorrow).ok, false);
   assert.equal(youtubeAction(state, { action: 'external', videoId: ids[0] }, tomorrow).ok, true);

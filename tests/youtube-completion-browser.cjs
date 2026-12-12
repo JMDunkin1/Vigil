@@ -83,9 +83,9 @@ async function main() {
       card.href ? new URL(card.href).searchParams.get('v') : null, !!card.querySelector('img'), getComputedStyle(card.querySelector('.poster')).backgroundColor, card.querySelector('.card-status')?.textContent || ''
     ])`);
     assert.deepEqual(savedThumbnailStates, [
-      [null, false, 'rgb(0, 0, 0)', 'Watched'], [ids[1], true, 'rgb(33, 33, 33)', 'In progress'],
+      [ids[0], false, 'rgb(0, 0, 0)', 'Watched'], [ids[1], true, 'rgb(33, 33, 33)', 'In progress'],
       [ids[2], true, 'rgb(33, 33, 33)', ''], [ids[3], true, 'rgb(33, 33, 33)', '']
-    ], 'watched cards lose their links while in-progress cards stay playable');
+    ], 'watched and in-progress cards both stay playable');
     const appearance = await win.webContents.executeJavaScript(`(()=>{const host=document.getElementById('vigil-youtube-finished'),root=testShadows.get(host),main=root.querySelector('main');window.fixtureEntrance=main.getAnimations()[0];return {background:getComputedStyle(host).backgroundColor,text:getComputedStyle(main).color,entry:getComputedStyle(root.querySelector('a')).backgroundColor,animation:getComputedStyle(main).animationName}})()`);
     assert.equal(appearance.background,'rgb(15, 15, 15)','native theme wins over the page’s white section styling');
     assert.equal(appearance.text,'rgb(241, 241, 241)');
@@ -136,19 +136,19 @@ async function main() {
     const completed = slots.map((slot,index)=>({...slot,completed:index===0}));
     await refresh({slots:completed},'/watch?v=other000003');
     const partial = await screen();
-    assert.equal(partial.links.length,3,'only unwatched cards remain playable');
+    assert.equal(partial.links.length,4,'watched cards remain playable');
     assert.deepEqual(partial.cards.map(card=>card.box),before.cards.map(card=>card.box),'completion keeps the grid geometry');
     assert.equal(partial.cards[0].status,'Watched');
     assert.equal(partial.cards[0].photo,false);
     assert.equal(partial.cards[0].background,'rgb(0, 0, 0)');
     assert.equal(partial.cards[1].photo,true);
     await refresh({},`/watch?v=${ids[0]}`);
-    assert.equal((await screen()).hidden,false,'a cached successful check cannot reopen a completed saved video');
+    assert.equal((await screen()).hidden,true,'a completed saved video can reopen');
     await refresh({slots:completed.map(slot=>({...slot,completed:true}))},'/watch?v=other000004');
     const done = await screen();
     assert.equal(done.heading,'Today’s saved videos');
     assert.equal(done.headingAboveGrid,true);
-    assert.equal(done.links.length,0);
+    assert.equal(done.links.length,4);
     assert.deepEqual(done.cards.map(card=>card.status),Array(4).fill('Watched'));
     assert.ok(done.cards.every(card=>!card.photo && card.background==='rgb(0, 0, 0)'));
     assert.deepEqual(done.cards.map(card=>card.box),before.cards.map(card=>card.box));
@@ -185,7 +185,7 @@ async function main() {
       win.webContents.sendInputEvent({type:'mouseUp',button:'left',clickCount:1,...point});
     }
     await Promise.race([navigated,wait(3000).then(()=>{throw new Error('First saved-video activation did not navigate');})]);
-    assert.equal(new URL(win.webContents.getURL()).searchParams.get('v'),ids[1],'one activation opens the selected saved video');
+    assert.equal(new URL(win.webContents.getURL()).searchParams.get('v'),ids[0],'one activation opens the watched saved video');
     if(native) win.webContents.debugger.detach();
   }
   console.log('YouTube browser checks passed: 18-video feed, collapsed header backdrop, completion states, single-click/tap navigation, stable animation, saved playback, hidden recommendations, and external links on web and app.');
