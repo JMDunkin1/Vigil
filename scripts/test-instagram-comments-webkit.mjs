@@ -68,6 +68,50 @@ scenarios.push({
     { action: "__vigilSuspendAllMedia();document.querySelector('article').hidden=true;__vigilResumeSuspendedMedia()", condition: 'resumes===1' }
   ]
 });
+for (const mode of ['licensed', 'muted', 'wrong-post', 'untrusted', 'silent', 'late']) {
+  scenarios.push({
+    name: 'Photo post detail playback: ' + mode, path: '/p/Photo123/',
+    html: `<body><article><a href="/p/Photo123/">Post</a><img width="350" height="360" src="data:image/gif;base64,R0lGODlhAQABAAAAACw="></article>
+    <script>
+    const mode='${mode}',pk='1234567890123456789';
+    window.require=()=>({getStore:()=>({getSource:()=>({getRecordIDs:()=>['item'],get:()=>({code:'Photo123',pk})})})});
+    window.requests=0;window.plays=0;window.stops=0;
+    window.fetch=async (path,options)=>{
+      if(path!='/api/v1/media/'+pk+'/info/'||options.credentials!=='same-origin')throw Error('bad request');
+      requests++;
+      if(mode==='late')await new Promise(r=>setTimeout(r,300));
+      return {ok:true,json:async()=>({items:[{pk,code:mode==='wrong-post'?'Other':'Photo123',media_type:8,
+        music_metadata:mode==='silent'?null:{audio_type:'licensed_music',music_info:{
+          music_asset_info:{title:'Test',display_artist:'Artist',progressive_download_url:mode==='untrusted'?'https://cdninstagram.com.example.org/a':'https://test.cdninstagram.com/a'},
+          music_consumption_info:{audio_asset_start_time_in_ms:70000,overlap_duration_in_ms:15000,should_mute_audio:mode==='muted'}
+        }}}]})};
+    };
+    const proto=HTMLAudioElement.prototype;
+    Object.defineProperties(proto,{
+      src:{set(){queueMicrotask(()=>this.onloadedmetadata())}},
+      currentTime:{get(){return this.t||0},set(value){this.t=value}},
+      paused:{get(){return !this.running}},
+      play:{value(){this.running=true;plays++;return Promise.resolve()}},
+      pause:{value(){this.running=false;stops++}},load:{value(){}}
+    });
+    window.song=()=>document.querySelector('[data-vigil-photo-song]');
+    </script></body>`,
+    steps: [
+      {condition:'requests===1'},
+      ...(mode==='licensed' ? [
+        {condition:'plays===1 && song()?.currentTime===70'},
+        {action:'song().currentTime=86;song().ontimeupdate()',condition:'song().currentTime===70'},
+        {action:"document.querySelector('[data-vigil-song-button]').click()",condition:'song().paused'},
+        {action:"document.querySelector('[data-vigil-song-button]').click()",condition:'!song().paused'},
+        {action:'__vigilSetAudioPreference(false)',condition:'song().paused'},
+        {action:'__vigilSetAudioPreference(true)',condition:'!song().paused'},
+        {action:'__vigilSuspendAllMedia()',condition:'!song()'},
+        {action:'__vigilResumeSuspendedMedia()',condition:'!!song() && requests===1'},
+        {action:"document.querySelector('article').remove()",condition:'!song() && stops>=4'}
+      ] : [{action:mode==='late'?"document.querySelector('article').remove()":'void 0',delay:450,condition:'!song() && plays===0'}])
+    ]
+  });
+}
 const directory = await mkdtemp(join(tmpdir(), 'vigil-instagram-comments-'));
 try {
   await Promise.all([writeFile(join(directory, 'guard.js'), bootstrap + start + guard),

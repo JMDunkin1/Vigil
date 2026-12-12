@@ -5624,18 +5624,187 @@ enum DOMAdapters {
               && rect.right > 0 && rect.bottom > 0
               && rect.left < width && rect.top < height;
           };
+          // Polaris omits the licensed clip from photo fragments. Ask for
+          // details only after a permitted photo settles in the foreground.
+          const photoMusic = (() => {
+            if (window !== window.top || location.hostname !== 'www.instagram.com') return null;
+            const cache = new Map();
+            let selection = null, timer = 0, suspended = false, cooldown = 0;
+            const postCode = path => path.match(/^\/(?:[\w.]+\/)?p\/([\w-]+)\/?$/)?.[1];
+            const foreground = () => {
+              if (document.hidden || suspended) return null;
+              const code = postCode(location.pathname);
+              if (!code && location.pathname !== '/') return null;
+              const root = document.documentElement;
+              if (code && root.dataset.vigilSingleReel !== code) return null;
+              if (document.querySelector('[data-vigil-instagram-comments-sheet="true"],[data-vigil-instagram-recipient-sheet="true"]')) return null;
+              const cards = code ? document.querySelectorAll('[data-vigil-single-reel-card="allowed"]')
+                : document.querySelectorAll('article[data-vigil-instagram-home-relationship="friend"],article[data-vigil-instagram-home-relationship="self"]');
+              let best = null;
+              for (const card of cards) {
+                if (card.closest('[hidden],[inert],[aria-hidden=true]') || card.querySelector('video,audio:not([data-vigil-photo-song])')) continue;
+                const box = card.getBoundingClientRect();
+                if (box.bottom < 0 || box.top > innerHeight) continue;
+                const id = code || [...card.querySelectorAll('a[href]')].map(link => postCode(link.pathname)).find(Boolean);
+                if (!id) continue;
+                for (const image of card.querySelectorAll(code ? 'img[data-vigil-single-reel-media="allowed"]' : 'img')) {
+                  const r = image.getBoundingClientRect();
+                  if (r.width < 180 || r.height < 150 || r.right <= innerWidth / 2 || r.left >= innerWidth / 2) continue;
+                  const top = Math.max(0, r.top), bottom = Math.min(innerHeight, r.bottom);
+                  const score = bottom - top;
+                  if (score < Math.min(innerHeight, r.height) * .5 || score <= (best?.score || 0)
+                      || !card.contains(document.elementFromPoint(innerWidth / 2, (top + bottom) / 2))) continue;
+                  best = { id, card, score, right: Math.min(innerWidth, r.right), bottom: r.bottom };
+                }
+              }
+              return best;
+            };
+            const stop = () => {
+              const previous = selection;
+              selection = null;
+              clearTimeout(previous?.load);
+              previous?.abort.abort();
+              if (previous?.audio) {
+                previous.audio.pause();
+                previous.audio.removeAttribute('src');
+                previous.audio.load();
+                previous.audio.remove();
+                previous.button.remove();
+              }
+            };
+            const details = async item => {
+              const saved = cache.get(item.id);
+              if (saved && saved.until > Date.now()) return saved.clip;
+              if (Date.now() < cooldown) return null;
+              const db = window.require('PolarisRelayEnvironment').getStore().getSource();
+              let pk;
+              for (const key of db.getRecordIDs()) {
+                const record = db.get(key);
+                if (record?.code === item.id && /^\d{1,24}$/.test(record.pk)) { pk = record.pk; break; }
+              }
+              if (!pk) return null;
+              const response = await fetch('/api/v1/media/' + pk + '/info/', {
+                credentials: 'same-origin', redirect: 'error', signal: item.abort.signal,
+                headers: { Accept: 'application/json', 'X-IG-App-ID': '936619743392459' }
+              });
+              if (!response.ok) {
+                cooldown = Date.now() + (response.status === 429 ? 600000 : 60000);
+                return null;
+              }
+              const post = (await response.json()).items?.[0];
+              if (post?.code !== item.id || String(post.pk) !== String(pk) || ![1,8].includes(post.media_type)) return null;
+              const music = post.music_metadata;
+              const asset = music?.music_info?.music_asset_info;
+              const rules = music?.music_info?.music_consumption_info;
+              let clip = null;
+              if (music?.audio_type === 'licensed_music' && rules?.should_mute_audio === false
+                  && asset?.progressive_download_url && !asset.dark_message) {
+                const url = new URL(asset.progressive_download_url);
+                const start = rules.audio_asset_start_time_in_ms / 1000;
+                const length = rules.overlap_duration_in_ms / 1000;
+                if (url.protocol === 'https:' && /\.(cdninstagram\.com|fbcdn\.net)$/.test(url.hostname)
+                    && Number.isFinite(start) && start >= 0 && length > 0 && Number.isFinite(length)) {
+                  clip = { url: url.href, start, end: start + length, name: [asset.title, asset.display_artist].filter(Boolean).join(' · ') };
+                }
+              }
+              if (cache.size >= 32) cache.delete(cache.keys().next().value);
+              cache.set(item.id, { clip, until: Date.now() + 300000 });
+              return clip;
+            };
+            const place = (button, photo) => {
+              button.style.left = (photo.right - 50) + 'px';
+              button.style.top = (photo.bottom - 50) + 'px';
+            };
+            const attach = (item, clip) => {
+              if (!clip || selection !== item) return;
+              const photo = foreground();
+              if (photo?.id !== item.id || photo.card !== item.card) return;
+              const audio = item.audio = document.createElement('audio');
+              audio.dataset.vigilPhotoSong = '';
+              audio.hidden = true;
+              const button = item.button = document.createElement('button');
+              button.type = 'button';
+              button.dataset.vigilSongButton = '';
+              button.style.cssText = 'position:fixed;z-index:10;border:none;border-radius:50%;background:#111c;color:white;width:36px;height:36px;padding:7px;display:grid;place-items:center';
+              place(button, photo);
+              const render = () => {
+                const quiet = audio.paused || audio.muted;
+                button.setAttribute('aria-label', (quiet ? 'Play song ' : 'Pause song ') + clip.name);
+                button.innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9h4l5-4v14l-5-4H3Z"/><path d="' +
+                  (quiet ? 'M16 9l6 6m0-6-6 6' : 'M16 8q4 4 0 8M19 5q7 7 0 14') + '"/></svg>';
+              };
+              const play = () => {
+                if (selection !== item || !window.__vigilAudioPreferred || mutedPosts.has(item.card) || item.paused) return;
+                if (audio.currentTime < clip.start || audio.currentTime >= clip.end) audio.currentTime = clip.start;
+                audio.play()?.catch(render);
+              };
+              item.play = play;
+              button.onclick = event => {
+                event.stopPropagation();
+                if (!window.__vigilAudioPreferred) { item.paused = false; window.__vigilSetAudioPreference(true); return; }
+                item.paused = !audio.paused;
+                if (item.paused) audio.pause();
+                else { mutedPosts.delete(item.card); play(); }
+              };
+              for (const type of ['play','pause','volumechange']) audio.addEventListener(type, render);
+              audio.onloadedmetadata = play;
+              audio.ontimeupdate = () => {
+                if (!audio.paused && audio.currentTime >= clip.end) audio.currentTime = clip.start;
+              };
+              audio.onended = play;
+              audio.onerror = () => { if (selection === item) button.setAttribute('aria-label', 'Song unavailable'); };
+              render();
+              item.card.append(audio, button);
+              audio.src = clip.url;
+              audio.preload = 'metadata';
+            };
+            const update = () => {
+              timer = 0;
+              const photo = foreground();
+              if (selection && (selection.id !== photo?.id || selection.card !== photo?.card
+                  || selection.audio && !selection.audio.isConnected)) stop();
+              if (!photo) return;
+              if (selection) {
+                if (selection.button) place(selection.button, photo);
+                return;
+              }
+              const item = selection = { ...photo, abort: new AbortController() };
+              item.load = setTimeout(() => {
+                if (selection !== item) return;
+                details(item).then(clip => attach(item, clip)).catch(() => {});
+              }, 400);
+            };
+            const schedule = () => { if (!timer) timer = setTimeout(update, 100); };
+            document.addEventListener('scroll', schedule, true);
+            window.addEventListener('resize', schedule);
+            window.addEventListener('pagehide', stop);
+            window.addEventListener('pageshow', schedule);
+            document.addEventListener('visibilitychange', () => document.hidden ? stop() : schedule());
+            document.addEventListener('__vigilInstagramHistoryChanged', schedule);
+            new MutationObserver(schedule).observe(document.documentElement, { childList: true, subtree: true,
+              attributes: true, attributeFilter: ['data-vigil-single-reel-card','data-vigil-single-reel-media','data-vigil-instagram-home-relationship','data-vigil-instagram-comments-sheet','data-vigil-instagram-recipient-sheet'] });
+            schedule();
+            return {
+              suspend() { suspended = true; stop(); },
+              resume() { suspended = false; schedule(); },
+              preference(enabled) { if (!enabled) selection?.audio?.pause(); else selection?.play?.(); }
+            };
+          })();
           window.__vigilSetAudioPreference = (enabled) => {
             window.__vigilAudioPreferred = Boolean(enabled);
             scanMedia();
+            photoMusic?.preference(enabled);
             if (enabled) document.querySelectorAll(unmuteSelector).forEach(enablePhotoSound);
             bridge({ type: 'audio', enabled: window.__vigilAudioPreferred });
           };
           window.__vigilPauseAllMedia = () => {
+            photoMusic?.suspend();
             allMedia().forEach((media) => {
               try { media.pause(); } catch (_) {}
             });
           };
           window.__vigilSuspendAllMedia = () => {
+            photoMusic?.suspend();
             allMedia().forEach((media) => {
               if (media.paused || media.ended) return;
               suspendedMedia.add(media);
@@ -5649,6 +5818,7 @@ enum DOMAdapters {
             } catch (_) {}
           };
           window.__vigilResumeSuspendedMedia = () => {
+            photoMusic?.resume();
             const pending = [...suspendedMedia];
             suspendedMedia.clear();
             if (document.visibilityState === 'hidden') return;

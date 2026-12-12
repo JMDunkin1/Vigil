@@ -14,11 +14,25 @@ activation. Conflicting targets must not decide a slide. Keep the carousel's
 existing post and media checks. Apply the initial position once and yield to
 manual input. The desktop regression is `node scripts/test-instagram-carousel-webkit.mjs`.
 
-The line under the username linked to an Instagram location. This web post
-had no audio player, music record or song control. The comment form contained
-an avatar and text editor with no GIF picker button. Music attached to Direct
-notes and GIF metadata for existing comments do not establish support for
-playing a photo soundtrack or composing a new GIF comment.
+The live Direct reopen landed on slide four after the update. The selected
+rail offset was three times its width.
+
+## Photo playback and GIF comments
+
+The line under the username linked to a location. The page's Relay post record
+and DOM had no soundtrack. A same-origin media detail lookup for the exact
+selected post returned licensed music, a start offset, an overlap duration and
+a playable Instagram CDN source. The paired phone played the selected portion
+and the user confirmed hearing it. Respect the media identity, mute decision,
+post visibility and app suspension. Avoid storing signed URLs on disk.
+Run `node scripts/test-instagram-comments-webkit.mjs` for the playback cases.
+
+On that same post, the detail response enabled the GIF composer. The actual
+web composer exposed a text area and no GIF action. Reading GIF attachments
+and publishing one are separate capabilities. Meta's documented Instagram
+API covers professional accounts managing comments on their own media.
+There is no documented personal-account GIF publishing operation there.
+No comment was posted during testing.
 
 ## Paired diagnostics
 
