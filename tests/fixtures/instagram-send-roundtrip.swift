@@ -35,7 +35,10 @@ struct Scenario: Decodable {
                     window.title = "Vigil · local chat media regression"
                     window.isReleasedWhenClosed = false
                     window.contentView = page
-                    window.orderFrontRegardless()
+                    // Keep WebKit attached without covering the desktop or taking focus.
+                    window.alphaValue = 0
+                    window.setFrameOrigin(NSPoint(x: -12000, y: -12000))
+                    window.orderBack(nil)
                     mediaWindow = window
                 }
                 await withCheckedContinuation { continuation in

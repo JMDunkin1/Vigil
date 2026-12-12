@@ -12,14 +12,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const source = await readFile(join(root, "ios/VigilSocial/VigilSocial/DOMAdapters.swift"), "utf8");
 const script = source.match(/static let instagramInboxBadgeBootstrap = #"""([\s\S]*?)"""#/u)?.[1];
 assert.ok(script);
-let runner = await readFile(join(root, "tests/fixtures/instagram-comments-interaction.swift"), "utf8");
-// Keep a visible WebKit document for foreground eligibility, with an invisible,
-// non-key window offscreen so the regression never steals the user's focus.
-assert.ok(runner.includes("window.orderFrontRegardless()"));
-runner = runner.replace("window.orderFrontRegardless()", `window.alphaValue = 0
-                window.setFrameOrigin(NSPoint(x: -12000, y: -12000))
-                window.orderBack(nil)`);
-
+const runner = await readFile(join(root, "tests/fixtures/instagram-comments-interaction.swift"), "utf8");
 const html = (count, delay = 0) => `<!doctype html><html><body>
 <nav><a href="/direct/inbox/" aria-label="Messages">Messages<span id="badge"></span></a></nav>
 <script>

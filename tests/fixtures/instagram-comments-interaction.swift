@@ -32,7 +32,10 @@ struct Scenario: Decodable {
                 window.title = "Vigil · local comments regression"
                 window.isReleasedWhenClosed = false
                 window.contentView = page
-                window.orderFrontRegardless()
+                // Keep WebKit attached without covering the desktop or taking focus.
+                window.alphaValue = 0
+                window.setFrameOrigin(NSPoint(x: -12000, y: -12000))
+                window.orderBack(nil)
                 fixtureWindow = window
                 await withCheckedContinuation { continuation in
                     self.continuation = continuation

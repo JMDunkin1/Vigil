@@ -3155,7 +3155,14 @@ enum DOMAdapters {
           const story = url.pathname.match(/^\/stories\/([a-z0-9._]+)\/([0-9]+)\/?$/i);
           if (story) return { kind: 'story', id: `${story[1].toLowerCase()}/${story[2]}` };
           const match = url.pathname.match(/^\/(?:[a-z0-9._]+\/)?(reel|reels|p)\/([A-Za-z0-9_-]+)\/?$/i);
-          return match ? { kind: match[1].toLowerCase() === 'p' ? 'p' : 'reel', id: match[2] } : null;
+          if (!match) return null;
+          const kind = match[1].toLowerCase() === 'p' ? 'p' : 'reel';
+          const index = url.searchParams.get('img_index');
+          // The Direct target is a decimal media ID plus an optional owner ID.
+          // Keep it as a string, since these IDs exceed Number.MAX_SAFE_INTEGER.
+          const child = kind === 'p' && url.searchParams.get('carousel_share_child_media_id')
+            ?.match(/^([0-9]{1,24})(?:_[0-9]{1,24})?$/)?.[1];
+          return { kind, id: match[2], child, slide: kind === 'p' && /^(?:[1-9]\d?|100)$/.test(index) ? Number(index) : 0 };
         } catch (_) { return null; }
       };
       let pinnedID = '';
@@ -3172,6 +3179,41 @@ enum DOMAdapters {
       let pinnedImageSource = '';
       let mediaSources = new WeakMap();
       let postCarousel = null;
+      let initialSlide = null;
+      // Direct often replaces target_url with a bare permalink before the
+      // viewer mounts. Recover only an unambiguous share of this exact post
+      // from the already-loaded attachment records. Never read message text.
+      const directChildFor = code => {
+        try {
+          const source = window.require('PolarisRelayEnvironment').getStore().getSource();
+          const targets = new Set();
+          for (const id of source.getRecordIDs().slice(-12000)) {
+            const record = source.get(id);
+            if (record?.__typename !== 'SlideMessageStandardXMA' || typeof record.target_url !== 'string'
+                || !record.target_url.includes('/p/' + code + '/')) continue;
+            const route = mediaRoute(record.target_url);
+            if (route?.kind === 'p' && route.id === code) targets.add(route.child || '');
+            if (targets.size > 1) return null;
+          }
+          return targets.values().next().value;
+        } catch (_) { return null; }
+      };
+      const beginPostSelection = route => {
+        if (route?.kind !== 'p') return;
+        const intent = sharedIntent && Date.now() - sharedIntent.at < 10000 ? sharedIntent : null;
+        const shared = intent?.route?.id === route.id ? intent.route : null;
+        const index = shared?.slide || route.slide || (incoming?.id === route.id && incoming.slide);
+        const child = shared?.child || route.child || (incoming?.id === route.id && incoming.child)
+          || (!index && intent && (!intent.route || shared) && directChildFor(route.id));
+        const origin = intent?.origin;
+        const preview = origin?.closest?.('a[href], [role="button"]')?.querySelector('img') || origin?.closest?.('img');
+        if (!child && !index && !preview) return;
+        initialSlide = { child, index, preview: preview?.currentSrc || preview?.src, until: performance.now() + 5000 };
+      };
+      // The sender chooses the opening position only. A real gesture always wins.
+      for (const type of ['touchstart','pointerdown','wheel','keydown']) {
+        window.addEventListener(type, () => { initialSlide = null; }, { capture: true, passive: true });
+      }
       let postLayoutCaptured = false;
       let captionRequest = null;
       let expandedCaption = null;
@@ -3424,6 +3466,7 @@ enum DOMAdapters {
         pinnedImageSource = '';
         mediaSources = new WeakMap();
         postCarousel = null;
+        initialSlide = null;
         carouselManifestRefreshed = false;
         freshCarouselManifest = null;
         postLayoutCaptured = false;
@@ -3558,6 +3601,7 @@ enum DOMAdapters {
           if (modalContext) {
             const route = sharedIntent.route || [...modalContext.querySelectorAll('a[href]')]
               .map(link => mediaRoute(link.href)).find(Boolean);
+            beginPostSelection(route);
             pinnedID = route?.id || 'direct-modal';
             pinnedKind = route?.kind || (modalContext.querySelector('video') ? 'reel' : 'p');
             pinnedURL = location.href;
@@ -3611,7 +3655,12 @@ enum DOMAdapters {
           if (pinnedID) reset();
           return false;
         }
-        if (!pinnedID) { pinnedID = route.id; pinnedKind = route.kind; directPath = sharedIntent?.source || ''; }
+        if (!pinnedID) {
+          beginPostSelection(route);
+          pinnedID = route.id;
+          pinnedKind = route.kind;
+          directPath = sharedIntent?.source || '';
+        }
         if (!pinnedURL) pinnedURL = location.href;
         document.documentElement.dataset.vigilSingleReel = pinnedID;
         document.documentElement.dataset.vigilSingleReelKind = pinnedKind;
@@ -3746,7 +3795,7 @@ enum DOMAdapters {
         if (sharedIntent?.source === location.pathname && Date.now() - sharedIntent.at < 10000
             && (!origin || origin === sharedIntent.origin || origin.contains(sharedIntent.origin) || sharedIntent.origin?.contains(origin))
             && (!sharedIntent.route || sharedIntent.route.id === route.id)) {
-          sharedIntent.route = route;
+          if ((!sharedIntent.route?.slide && !sharedIntent.route?.child) || route.slide || route.child) sharedIntent.route = route;
         } else {
           const existingPanels = foregroundModal(null, null, true);
           sharedIntent = { route, origin, source: location.pathname, at: Date.now(), previousModal: existingPanels.values().next().value || null,
@@ -3770,7 +3819,7 @@ enum DOMAdapters {
         if (sharedIntent?.source === location.pathname && Date.now() - sharedIntent.at < 1500
             && (sharedIntent.origin === target || sharedIntent.origin?.contains(target)
               || target.contains(sharedIntent.origin))) {
-          if (route) sharedIntent.route = route;
+          if (route && ((!sharedIntent.route?.slide && !sharedIntent.route?.child) || route.slide || route.child || sharedIntent.route.id !== route.id)) sharedIntent.route = route;
           return;
         }
         const existingPanels = foregroundModal(null, null, true);
@@ -4284,6 +4333,17 @@ enum DOMAdapters {
           && source.dataset.vigilInstagramCaptionViewport !== 'preview'
           && source.scrollHeight > source.clientHeight + 1 && !inSheet(target) ? source : null;
       };
+      const addCarouselSource = (manifest, position, set, source) => {
+        if (typeof source !== 'string' || !source.trim()) return;
+        try {
+          const url = new URL(source, location.href);
+          if (url.protocol !== 'https:') return;
+          set.add(url.href);
+          // A shared asset cannot identify one slide if it occurs twice.
+          const prior = manifest.positions.get(url.href);
+          manifest.positions.set(url.href, prior === undefined || prior === position ? position : 0);
+        } catch (_) {}
+      };
       const loadedRelayCarouselManifest = (reference, value) => {
         // Current Polaris passes fragment references instead of the legacy
         // Sidecar model. Read only already-loaded records; never fetch a new
@@ -4308,12 +4368,13 @@ enum DOMAdapters {
           const children = value(parent, 'carousel_media');
           if (value(parent, 'code') !== pinnedID || !Array.isArray(children)
               || children.length < 2 || children.length > 100) return null;
-          const manifest = { image: new Set(), video: new Set() };
-          const add = (set, source) => {
-            if (typeof source !== 'string' || !source.trim()) return;
-            try { const url = new URL(source, location.href); if (url.protocol === 'https:') set.add(url.href); } catch (_) {}
-          };
+          const manifest = { image: new Set(), video: new Set(), positions: new Map(), childIDs: new Map(), count: children.length };
+          let position = 0;
+          const add = (set, source) => addCarouselSource(manifest, position, set, source);
           for (const child of children) {
+            position++;
+            const pk = value(child, 'pk');
+            if (typeof pk === 'string') manifest.childIDs.set(pk, position);
             // Polaris exposes pk in the carousel and aliases it as id in the
             // media fragment. Bind both reads to their shared Relay record.
             const id = value(child, '__id');
@@ -4371,13 +4432,13 @@ enum DOMAdapters {
           const children = value(object, 'sidecarChildren');
           if (value(object, 'code') === pinnedID && value(object, 'isSidecar') === true
               && Array.isArray(children) && children.length >= 2 && children.length <= 100) {
-            const manifest = { image: new Set(), video: new Set() };
+            const manifest = { image: new Set(), video: new Set(), positions: new Map(), childIDs: new Map(), count: children.length };
+            let position = 0;
             for (const child of children) {
+              position++;
               if (!value(child, 'id') || typeof value(child, 'isVideo') !== 'boolean') continue;
-              const add = (set, source) => {
-                if (typeof source !== 'string' || !source.trim()) return;
-                try { const url = new URL(source, location.href); if (url.protocol === 'https:') set.add(url.href); } catch (_) {}
-              };
+              manifest.childIDs.set(String(value(child, 'id')).split('_')[0], position);
+              const add = (set, source) => addCarouselSource(manifest, position, set, source);
               add(manifest.image, value(child, 'src'));
               const images = value(child, 'displayResources');
               for (const resource of Array.isArray(images) ? images : []) add(manifest.image, value(resource, 'src'));
@@ -4466,6 +4527,56 @@ enum DOMAdapters {
           try { return Boolean(source.trim()) && listed.has(new URL(source, location.href).href); }
           catch (_) { return false; }
         });
+      };
+      const selectSharedSlide = () => {
+        const request = initialSlide;
+        if (!request || request.waiting || !postCarousel?.manifest || postCarousel.rejected
+            || !pinnedCard?.contains(postCarousel.track) || !exactPostCard(pinnedCard)) return;
+        const { track, viewport, manifest } = postCarousel;
+        const index = request.child ? manifest.childIDs.get(request.child)
+          : request.index || manifest.positions.get(request.preview);
+        if (!index || index <= 1 || index > manifest.count || performance.now() > request.until) {
+          initialSlide = null;
+          return;
+        }
+        // The native Polaris rail virtualizes its children. Its scrollable
+        // extent represents all slides, including ones with no DOM node yet.
+        const width = viewport.clientWidth;
+        if (width > 0 && Math.abs(viewport.scrollWidth - width * manifest.count) <= manifest.count
+            && /auto|scroll/.test(getComputedStyle(viewport).overflowX)) {
+          initialSlide = null;
+          viewport.scrollLeft = (index - 1) * width;
+          return;
+        }
+        const box = viewport.getBoundingClientRect();
+        const center = box.left + box.width / 2;
+        const current = [...track.querySelectorAll('img, video')].find(media => {
+          const rect = media.getBoundingClientRect();
+          return rect.left <= center && center < rect.right && carouselManifestAllows(postCarousel, media);
+        });
+        const position = current && manifest.positions.get(current.currentSrc || current.src || mediaSource(current));
+        if (!position || request.last === position) return;
+        if (position >= index) { initialSlide = null; return; }
+        // Use Instagram's own scoped control for virtualized lists. Never click
+        // a viewer-level Next button or synthesize a swipe beyond the post.
+        const container = viewport.querySelector('[aria-label="Next" i], [aria-label="Next photo" i]')
+          ? viewport : viewport.parentElement;
+        const arrow = container?.querySelector('[aria-label="Next" i], [aria-label="Next photo" i]')?.closest('button, [role="button"]');
+        if (arrow && pinnedCard.contains(arrow) && !arrow.closest('a') && !arrow.disabled
+            && !arrow.contains(viewport) && container.querySelectorAll('ul').length === 1
+            && container !== pinnedCard && arrow.getClientRects().length) {
+          request.last = position;
+          request.waiting = true;
+          arrow.click();
+          setTimeout(() => {
+            if (request !== initialSlide) return;
+            request.waiting = false;
+            selectSharedSlide();
+          }, 350);
+        } else if (viewport.scrollWidth >= index * viewport.clientWidth - 1 && viewport.clientWidth > 0) {
+          initialSlide = null;
+          viewport.scrollLeft = (index - 1) * viewport.clientWidth;
+        }
       };
       const refreshCarouselManifest = () => {
         if (!carouselManifestRefreshed) {
@@ -4838,6 +4949,7 @@ enum DOMAdapters {
         cardDecisions.forEach((allowed, card) => {
           mark(card, 'data-vigil-single-reel-card', allowed ? 'allowed' : 'blocked');
         });
+        selectSharedSlide();
         const selected = selectedPermalinkCard(pinnedCard);
         alignClippedPermalink(selected);
         reconcileCaption(selected);
@@ -5415,16 +5527,42 @@ enum DOMAdapters {
           const mediaSourceKey = (media) => String(
             media.currentSrc || media.getAttribute('src') || media.querySelector('source')?.src || ''
           );
+          const unmuteSelector = '[aria-label="Unmute" i], [aria-label="Unmute audio" i], [aria-label="Turn on sound" i], [aria-label="Audio is muted" i], [aria-label="Unmute music" i]';
+          const postSelector = 'article, [role="article"]';
+          const mutedPosts = new WeakSet();
+          // Photo soundtracks can mount their player only after the speaker
+          // button is activated. Let Instagram resolve and play its own track.
+          const attemptedSound = new WeakSet();
+          const enablePhotoSound = label => {
+            const post = label.closest(postSelector);
+            const button = label.closest('button, [role="button"]');
+            if (!post || !button || !post.contains(button) || !window.__vigilAudioPreferred
+                || document.hidden || mutedPosts.has(post) || attemptedSound.has(button)
+                || !label.matches(unmuteSelector) || post.querySelector('video, audio')
+                || !post.querySelector('img') || button.closest('a, [aria-hidden="true"], [inert]')
+                || post.closest('[data-vigil-single-reel-card="blocked"], [data-vigil-instagram-comments-sheet]')) return;
+            const rect = button.getBoundingClientRect();
+            if (!button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2))) return;
+            attemptedSound.add(button);
+            synchronizingAudioControl = true;
+            try { button.click(); } finally { synchronizingAudioControl = false; }
+          };
+          const photoControls = new IntersectionObserver(entries => {
+            for (const entry of entries) if (entry.isIntersecting) enablePhotoSound(entry.target);
+          });
+          const watchPhotoSound = root => {
+            if (root.matches?.(unmuteSelector)) photoControls.observe(root);
+            root.querySelectorAll(unmuteSelector).forEach(label => photoControls.observe(label));
+          };
           const instagramUnmuteControlFor = (media) => {
             let container = media?.parentElement || null;
             for (let depth = 0; container && depth < 10; depth += 1) {
               const mediaInContainer = container.querySelectorAll?.('video, audio') || [];
               if (mediaInContainer.length === 1 && mediaInContainer[0] === media) {
-                const labelled = container.querySelector?.(
-                  '[aria-label="Unmute" i], [aria-label="Unmute audio" i], [aria-label="Turn on sound" i], [aria-label="Audio is muted" i]'
-                );
+                const labelled = container.querySelector?.(unmuteSelector);
                 if (labelled) return labelled.closest('button, [role="button"]') || labelled;
               }
+              if (container.matches(postSelector)) break;
               container = container.parentElement;
             }
             return null;
@@ -5444,7 +5582,7 @@ enum DOMAdapters {
               if (!media.muted) media.muted = true;
               return;
             }
-            if (state.userChoseMute) return;
+            if (state.userChoseMute || mutedPosts.has(media.closest(postSelector))) return;
             const unmuteControl = instagramUnmuteControlFor(media);
             if (unmuteControl && media.muted) {
               // Use Instagram's own control so its icon/framework state agrees
@@ -5466,6 +5604,18 @@ enum DOMAdapters {
           };
           const isVisible = (media) => {
             if (!(media instanceof HTMLMediaElement) || !media.isConnected || media.ended) return false;
+            // A soundtrack with no controls has a zero-sized audio element.
+            // Resume only when its own photo is still in the foreground.
+            if (media instanceof HTMLAudioElement && !media.controls) {
+              const post = media.closest(postSelector);
+              if (!post || post.querySelector('video') || mutedPosts.has(post)) return false;
+              return [...post.querySelectorAll('img')].some(image => {
+                const box = image.getBoundingClientRect();
+                if (box.width < 180 || box.height < 160) return false;
+                const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+                return hit && post.contains(hit);
+              });
+            }
             const rect = media.getBoundingClientRect();
             const viewport = window.visualViewport;
             const width = viewport?.width || innerWidth;
@@ -5477,6 +5627,7 @@ enum DOMAdapters {
           window.__vigilSetAudioPreference = (enabled) => {
             window.__vigilAudioPreferred = Boolean(enabled);
             scanMedia();
+            if (enabled) document.querySelectorAll(unmuteSelector).forEach(enablePhotoSound);
             bridge({ type: 'audio', enabled: window.__vigilAudioPreferred });
           };
           window.__vigilPauseAllMedia = () => {
@@ -5512,16 +5663,22 @@ enum DOMAdapters {
             if (!control) return;
             const labels = [control, ...control.querySelectorAll('[aria-label]')]
               .map(node => String(node.getAttribute('aria-label') || '').trim().toLowerCase());
-            const choosingMute = labels.some(label => ['mute', 'mute audio', 'turn off sound', 'audio is playing'].includes(label));
-            const choosingUnmute = labels.some(label => ['unmute', 'unmute audio', 'turn on sound', 'audio is muted'].includes(label));
+            const choosingMute = labels.some(label => ['mute', 'mute audio', 'mute music', 'turn off sound', 'audio is playing'].includes(label));
+            const choosingUnmute = labels.some(label => ['unmute', 'unmute audio', 'unmute music', 'turn on sound', 'audio is muted'].includes(label));
             // Opening/playing a shared Reel is not a request to save the
             // framework's temporary muted autoplay state as a user choice.
             if (!choosingMute && !choosingUnmute) return;
+            const post = control.closest(postSelector);
+            if (post && !post.querySelector('video')) {
+              if (choosingMute) mutedPosts.add(post);
+              else mutedPosts.delete(post);
+            }
             let media = event.target.closest('video, audio');
             for (let container = control.parentElement, depth = 0; !media && container && depth < 10;
                 container = container.parentElement, depth += 1) {
               const candidates = [...container.querySelectorAll('video, audio')];
               if (candidates.length === 1) media = candidates[0];
+              if (container === post) break;
             }
             if (!(media instanceof HTMLMediaElement)) return;
             const state = audioState.get(media) || {
@@ -5536,18 +5693,22 @@ enum DOMAdapters {
           }
           new MutationObserver((records) => {
             records.forEach((record) => {
-              if (record.type === 'attributes') applyAudioPreference(record.target);
+              if (record.attributeName === 'aria-label') {
+                photoControls.unobserve(record.target);
+                if (record.target.matches(unmuteSelector)) photoControls.observe(record.target);
+              } else if (record.type === 'attributes') applyAudioPreference(record.target);
               record.addedNodes?.forEach((node) => {
-                if (node instanceof Element) scanMedia(node);
+                if (node instanceof Element) { scanMedia(node); watchPhotoSound(node); }
               });
             });
           }).observe(document.documentElement, {
             childList: true,
             subtree: true,
             attributes: true,
-            attributeFilter: ['muted', 'src']
+            attributeFilter: ['muted', 'src', 'aria-label']
           });
           scanMedia();
+          watchPhotoSound(document);
         })();
         """#.replacingOccurrences(of: "AUDIO_PREFERENCE", with: preference)
     }
@@ -10422,6 +10583,34 @@ enum DOMAdapters {
         }
         return null;
       };
+      // Instagram can portal its GIF search outside the comments drawer.
+      // Only follow a GIF press from a recognized drawer into a bounded picker.
+      let gifRequest = null;
+      document.addEventListener('click', event => {
+        const button = event.target.closest?.('button, [role="button"]');
+        const drawer = button?.closest('[data-vigil-instagram-comments-sheet="true"]');
+        if (!drawer || !drawer.querySelector(commentComposerSelector)) return;
+        if (![button, ...button.querySelectorAll('[aria-label], title')].some(node =>
+            /^(?:(?:add|send|search|choose) )?gifs?$/i.test(normalizedInstagramLabel(node)))) return;
+        gifRequest = { drawer, url: location.href, until: performance.now() + 5000, panel: null };
+        scheduleCommentLayout();
+      }, true);
+      const commentGifPanel = () => {
+        if (!gifRequest) return null;
+        const { drawer, url, until, panel } = gifRequest;
+        if (drawer.isConnected && location.href === url && (panel || performance.now() < until)) {
+          for (const candidate of panel ? [panel] : document.querySelectorAll('[role="dialog"], [aria-modal="true"], [role="listbox"]')) {
+            if (candidate.contains(drawer) || candidate.querySelector('article, [role="article"], video, nav, a[href*="/reel/"], a[href*="/p/"]')
+                || !candidate.querySelector('input[placeholder*="gif" i], input[aria-label*="gif" i], [role="searchbox"][aria-label*="gif" i]')
+                || !foregroundCommentPanel(candidate)) continue;
+            gifRequest.panel = candidate;
+            return candidate;
+          }
+          if (!panel) return null;
+        }
+        gifRequest = null;
+        return null;
+      };
       const normalizeCommentSheets = () => {
         const activeSheets = new Set();
         // A lazily loaded comment image/GIF is content inside an already
@@ -10458,6 +10647,8 @@ enum DOMAdapters {
           const sheet = anonymousCommentSheetFor(composer);
           if (sheet) activeSheets.add(sheet);
         }
+        const gifPanel = commentGifPanel();
+        if (gifPanel) activeSheets.add(gifPanel);
         // Multiple enclosing dialogs can discover the same drawer at different
         // depths. Only its complete root owns the exception, never nested boxes.
         for (const sheet of activeSheets) {
@@ -10468,7 +10659,7 @@ enum DOMAdapters {
           if (!activeSheets.has(sheet)) sheet.removeAttribute('data-vigil-instagram-comments-sheet');
         });
         activeSheets.forEach((sheet) => {
-          knownCommentSheets.add(sheet);
+          if (sheet !== gifPanel) knownCommentSheets.add(sheet);
           if (sheet.dataset.vigilInstagramCommentsSheet !== 'true') sheet.dataset.vigilInstagramCommentsSheet = 'true';
         });
         if (activeSheets.size) scheduleCommentPlaybackRestore();

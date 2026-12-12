@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import SafariServices
 import Combine
 import AppIntents
@@ -73,6 +74,28 @@ struct VigilSocialApp: App {
                         Task { await recordSafariExtensionHealth(requestID) }
                     } else {
                         container.open(url)
+                    }
+                }
+                // Only paired diagnostic launches need to keep a powered phone
+                // awake. Ordinary launches and the system lock stay unchanged.
+                .task(id: scenePhase) { @MainActor in
+                    guard scenePhase == .active,
+                          ProcessInfo.processInfo.environment["VIGIL_WEB_INSPECT"] == "1" else { return }
+                    let device = UIDevice.current
+                    let wasMonitoring = device.isBatteryMonitoringEnabled
+                    device.isBatteryMonitoringEnabled = true
+                    defer {
+                        UIApplication.shared.isIdleTimerDisabled = false
+                        device.isBatteryMonitoringEnabled = wasMonitoring
+                    }
+                    func refreshIdleTimer() {
+                        UIApplication.shared.isIdleTimerDisabled = device.batteryState == .charging
+                            || device.batteryState == .full
+                    }
+                    refreshIdleTimer()
+                    for await _ in NotificationCenter.default.notifications(named: UIDevice.batteryStateDidChangeNotification) {
+                        if Task.isCancelled { break }
+                        refreshIdleTimer()
                     }
                 }
                 .onChange(of: scenePhase) { _, phase in

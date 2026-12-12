@@ -13,6 +13,38 @@ const guard=extract('instagramSingleReelGuard'),stable=extract('instagramStable'
 assert.ok(guard&&stable&&start);for(const script of [guard,stable,start])assert.doesNotThrow(()=>new Function(script));
 const html=await readFile(join(root,'tests/fixtures/instagram-relay-carousel.html'),'utf8');
 const scenarios=[];
+for (const mode of ['exact','legacy']) scenarios.push({
+ name:'Shared slide opens once: '+mode, path:'/creator/p/Dump123/?img_index=2',
+ html:html.replace("fixtureMode='exact'", "fixtureMode='"+mode+"'"),
+ steps:[
+  {condition:"document.getElementById('viewport').scrollLeft===390"},
+  {action:"document.getElementById('viewport').scrollLeft=0;document.querySelector('#track img').dispatchEvent(new Event('load'))",
+   delay:100,condition:"document.getElementById('viewport').scrollLeft===0 && fixtureContained()"}
+ ]});
+for (const preview of [false,true]) scenarios.push({name:'Direct keeps slide through canonical history replacement, preview='+preview,path:'/direct/t/friend/',
+ html:html.replace('<main>', '<a id="shared" href="/p/Dump123/'+(preview?'':'?img_index=2')+'">'+(preview?'<img style="width:80px;height:80px" src="https://example.com/second.jpg">':'Open')+'</a><main hidden role="dialog" style="position:fixed;inset:0">'),
+ steps:[{action:`const link=document.getElementById('shared');link.onclick=e=>{e.preventDefault();document.querySelector('main').hidden=false;history.pushState({},'', '/creator/p/Dump123/')};link.click()`,
+ condition:"document.getElementById('viewport').scrollLeft===390 && fixtureContained()"}]});
+
+const childID='9876543210987654321';
+const directFixture=html.replace("pk:'pk-'+id","pk:id==='fourth'?'"+childID+"':'pk-'+id")
+ .replace('overflow-x:hidden','overflow-x:auto').replace('row;width:1px','row;width:1950px')
+ .replace('<main>', '<a id="shared" href="/p/Dump123/">Open</a><main hidden role="dialog" style="position:fixed;inset:0">')
+ .replace("return {lookup:selector=>",`return {getStore:()=>({getSource:()=>({
+  getRecordIDs:()=>window.conflict?['first','second']:['first'],
+  get:key=>({__typename:'SlideMessageStandardXMA',target_url:'https://www.instagram.com/p/Dump123/?carousel_share_child_media_id='+(key==='first'?'${childID}':'123')+'_99887766'})
+ })}),lookup:selector=>`);
+for (const conflict of [false,true]) scenarios.push({
+ name:'Direct child ID on a virtualized native rail, ambiguous='+conflict, path:'/direct/t/friend/',html:directFixture,
+ steps:[{action:`window.conflict=${conflict};const link=document.getElementById('shared');link.onclick=e=>{
+ e.preventDefault();document.querySelector('main').hidden=false;history.pushState({},'', '/creator/p/Dump123/')};link.click()`,
+ delay:120,condition:`document.getElementById('viewport').scrollLeft===${conflict?0:1170} && fixtureContained()`}]
+});
+scenarios.push({name:'An exact child link survives stripping the query',path:'/direct/t/friend/',
+ html:directFixture.replace('id="shared" href="/p/Dump123/"','id="shared" href="/p/Dump123/?carousel_share_child_media_id='+childID+'_99887766"'),
+ steps:[{action:`window.conflict=true;const link=document.getElementById('shared');link.onclick=e=>{
+ e.preventDefault();document.querySelector('main').hidden=false;history.pushState({},'', '/creator/p/Dump123/')};link.click()`,
+ condition:"document.getElementById('viewport').scrollLeft===1170 && fixtureContained()"}]});
 const coverOnly = html
  .replace(/<li style="transform:translateX\(390px\)".*?<\/li>/, '')
  .replace('</ul></div></div>', '</ul></div><button id="arrow"><span aria-label="Next"></span></button></div>');
