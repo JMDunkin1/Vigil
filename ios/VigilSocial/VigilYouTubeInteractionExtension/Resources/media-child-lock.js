@@ -420,6 +420,333 @@ function containsContextualExplicitMedia(value) {
     }
     return false;
 }
+
+// Search text belongs to declared query fields and discovery routes. Do not
+// turn arbitrary URL metadata or route scaffolding into apparent search words.
+const SEARCH_PARAMETER_NAMES = new Set([
+    "q", "query", "searchquery", "search_query", "search", "searchterm", "search_term",
+    "keyword", "keywords", "term", "text", "p", "k", "s", "wd", "word", "tags", "tag", "mode", "gsc.q", "search_api_fulltext"
+]);
+const AMBIGUOUS_SEARCH_PARAMETER_NAMES = new Set(["p", "k", "s", "mode"]);
+// Art categories and product catalogs carry discovery text in the path too;
+// direct category links need the same checks as a site's search box.
+const SEARCH_ROUTE_CONTEXT_PATTERN = /(?:^|\/)(advancedsearch(?:\.(?:php|json|html|aspx))?|search(?:\.(?:php|json|html|aspx))?|results?|find|browse|tags?|tagged|hashtag|r|tag-[^/?#]+|catalog|products?|items?|collections?|categories?|galler(?:y|ies)|art|all|paintings|photography|drawings|sculpture)(?=\/|$)/iu;
+const STRUCTURED_SEARCH_PARAMETER_PATTERN = /^(q|query|searchquery|search_query|search|searchterm|search_term|keyword|keywords|term|text|p|k|s|wd|word|tags|tag)\[(\d*|q|query|searchquery|search_query|search|searchterm|search_term|keyword|keywords|term|text|word|tags|tag)\]$/iu;
+// These marketplaces use field/route names that are otherwise ambiguous URL
+// metadata. Scope them to their declared hosts and search routes.
+const MARKETPLACE_SEARCH_FIELDS = [
+    { name: "k", route: "^/s/?$", domains: ["amazon.com", "amazon.ca", "amazon.co.uk", "amazon.com.au", "amazon.de", "amazon.fr", "amazon.it", "amazon.es", "amazon.co.jp", "amazon.in", "amazon.com.mx", "amazon.com.br", "amazon.nl", "amazon.se", "amazon.pl", "amazon.com.be", "amazon.ie", "amazon.com.tr", "amazon.ae", "amazon.sa", "amazon.sg", "amazon.eg", "amazon.co.za"] },
+    { name: "_nkw", route: "^/sch(?:/|$)", domains: ["ebay.com", "ebay.ca", "ebay.co.uk", "ebay.com.au", "ebay.de", "ebay.fr", "ebay.it", "ebay.es", "ebay.ie", "ebay.at", "ebay.be", "ebay.ch", "ebay.nl", "ebay.pl"] }
+];
+function isMarketplaceSearchField(name, hostname, pathname) {
+    return MARKETPLACE_SEARCH_FIELDS.some(field => field.name === name
+        && new RegExp(field.route, "iu").test(pathname)
+        && field.domains.some(domain => hostname === domain || hostname.endsWith(`.${domain}`)));
+}
+function decodeSearchQueryValue(value) {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+        const next = value.replace(/(?:%[a-f0-9]{2})+/giu, run => {
+            try {
+                return decodeURIComponent(run);
+            }
+            catch {
+                return run.replace(/%([a-f0-9]{2})/giu, (_match, hex) => String.fromCharCode(Number.parseInt(hex, 16)));
+            }
+        });
+        if (next === value)
+            break;
+        value = next;
+    }
+    // URLSearchParams already decodes query separators. A percent-encoded plus
+    // is literal content (for example 18+) and must survive nested decoding.
+    return value;
+}
+function isProtectedSearchParameter(name, onSearchRoute = false) {
+    const normalized = decodeSearchQueryValue(name).toLowerCase();
+    return (SEARCH_PARAMETER_NAMES.has(normalized) && (!AMBIGUOUS_SEARCH_PARAMETER_NAMES.has(normalized) || onSearchRoute))
+        || (onSearchRoute && STRUCTURED_SEARCH_PARAMETER_PATTERN.test(normalized));
+}
+function searchRoutePath(value) {
+    return decodeSearchQueryValue(value.replace(/^#!?/u, "").split("?", 1)[0]);
+}
+function looksLikeSearchRoute(value) {
+    return SEARCH_ROUTE_CONTEXT_PATTERN.test(searchRoutePath(value));
+}
+function searchRouteText(value) {
+    const path = searchRoutePath(value);
+    const match = SEARCH_ROUTE_CONTEXT_PATTERN.exec(path);
+    if (!match)
+        return null;
+    // An embedded tag carries its value in the route segment itself. Keep that
+    // segment so the existing platform-specific tag-adult rule retains context.
+    const start = match[1].toLowerCase().startsWith("tag-")
+        ? match.index + match[0].length - match[1].length
+        : match.index + match[0].length;
+    return path.slice(start).replace(/^\/+|\/+$/gu, "");
+}
+function searchQueries(value) {
+    let url;
+    try {
+        url = new URL(String(value || ""));
+    }
+    catch {
+        return [];
+    }
+    if (!["http:", "https:"].includes(url.protocol))
+        return [];
+    const fragment = url.hash.replace(/^#!?/u, "");
+    const pathIsSearch = looksLikeSearchRoute(url.pathname);
+    const fragmentIsSearch = looksLikeSearchRoute(fragment);
+    const fragmentIsCustomSearch = /^(?:gsc\.(?:tab|q|page)=)/iu.test(fragment);
+    const hostname = url.hostname.toLowerCase().replace(/\.$/u, "");
+    const protectedParameter = (name) => {
+        const normalized = decodeSearchQueryValue(name).toLowerCase();
+        // These short field names are ordinary configuration/authentication data
+        // elsewhere, but these providers declare their exact discovery meaning.
+        const providerField = (normalized === "p" && hostname === "search.yahoo.com")
+            || (normalized === "mode" && (hostname === "pixiv.net" || hostname.endsWith(".pixiv.net"))
+                && /^\/ranking(?:\.php)?\/?$/u.test(decodeSearchQueryValue(url.pathname).toLowerCase()));
+        return isMarketplaceSearchField(normalized, hostname, decodeSearchQueryValue(url.pathname))
+            || isProtectedSearchParameter(name, pathIsSearch || fragmentIsSearch || providerField);
+    };
+    const queries = [...url.searchParams]
+        .filter(([name]) => protectedParameter(name))
+        .map(([, query]) => decodeSearchQueryValue(query));
+    if (fragmentIsSearch) {
+        const queryStart = fragment.indexOf("?");
+        if (queryStart >= 0) {
+            queries.push(...[...new URLSearchParams(fragment.slice(queryStart + 1))]
+                .filter(([name]) => isProtectedSearchParameter(name, true))
+                .map(([, query]) => decodeSearchQueryValue(query)));
+        }
+    }
+    if (fragmentIsCustomSearch) {
+        queries.push(...[...new URLSearchParams(fragment)]
+            .filter(([name]) => name.toLowerCase() === "gsc.q")
+            .map(([, query]) => decodeSearchQueryValue(query)));
+    }
+    for (const route of [url.pathname, fragment]) {
+        const text = searchRouteText(route);
+        if (text)
+            queries.push(text);
+    }
+    return queries.map(query => ({ query, hostname: url.hostname }));
+}
+
+const fmhyHosts = ["0xdb.org","111flix.net","123moviesfree.club","123wrestling.com","1337x.to","143190.xyz","1fe84bc728af-stremio-anime-catalogs.baby-beamup.club","1flow.st","1max.top","1tube.org","1vegamovies.baby","1waves.gd","2dhive.com","2ecbbd610840-trakt.baby-beamup.club","35mm.online","3eyedraven.watch","4gray.github.io","4khdhub.one","4movie.in","720pier.ru","7movies.fyi","7movies.mn","7plus.com.au","7shows.st","90minutes.pro","9animstv.to","aaronperris.com","abibli.com","acestream.org","addic7ed.com","addon-manager.viren070.me","addonsfortheweebs.midnightignite.me","adrama.app","adultswim.com","aegisub.org","aether.cx","aether.ist","aether.st","aficatalog.afi.com","afterdusk.app","aftvnews.com","ageratingjuju.com","ahdaf-kooora.net","aiostreams.org","allecsc.github.io","allmanga.to","allmovie.com","allthebestfights.com","allwrestling24.com","aloso.vercel.app","androidtv-guide.com","ani.nz","ani.pm","ani.vg","anibase.net","anica.jp","anichan.to","anichart.net","anicine.live","aniclover.cc","anidap.lol","anidb.net","anidl.org","anidream.to","anify.to","anigato.lol","anihosts.xyz","anihq.cc","anikage.cc","anikoto.site","anikura.club","anilight.live","anilinks.neocities.org","anilist.co","animation.filmarchives.jp","anime-planet.com","anime-sharing.com","anime-skip.com","anime-stats.net","anime.ameo.dev","anime.nexus","anime.uniquestream.net","anime.way2movies.vip","anime2enjoy.com","anime7.download","animecharactersdatabase.com","animechiby.com","animecountdown.com","animedex.fun","animefillerguide.com","animefillerlist.com","animekarmalist.com","animekhor.org","animeonsen.xyz","animeout.xyz","animepahe.pw","animeparadise.moe","animesalt.cx","animeschedule.net","animesuge.bid","animesuge.cz","animetosho.net","animetoshwu5w2kapugp6y25k3qpwicxwcll6odi2ptumvnh7ybqlfqd.onion","animetvplus.xyz","animevilla.org","animex.one","animexin.dev","animey.to","animotvslash.org","anipm.pk","anipm.tv","aniraku.tech","anirena.com","anisearch.com","anisnatch.cz","anisnatch.site","anistream.one","anivault.moe","anixo.cfd","anixo.live","aniyan.to","anizone.to","anv.to","anymex.vercel.app","app-lgwebos.pluto.tv","app.asbplayer.dev","app.hashtagiptv.com","app.kosmi.io","app.trakt.tv","arc018.stream","archive.org","arrowtv.net","arrowtv.st","arte.tv","arvio.tv","asiaflix.in","asiaflix.net","asiancrush.com","at4klauncher.com","athome.fandango.com","atlantic.st","atlas.hls.lol","atlasofwonders.com","atomcentral.com","audiovault.net","aurasports.biz","aurasports.live","aurasports.xyz","aurorascreen.mov","aurorascreen.org","av1core.cyou","av1core.pages.dev","awardstreams.pages.dev","azmovies.to","azseries.org","b98.tv","backwhentv.com","baechusquad.download","bakabt.me","baked.live","banime.top","basementx.pro","basketball-video.com","basketballreplays.net","bazarr.media","bbc.co.uk","bechdeltest.com","behindthevoiceactors.com","best-moviez.ws","bestsimilar.com","beta.cno.to","beta.way2movies.live","bfi.org.uk","bikiniflix.xyz","bilibili.com","bilibili.tv","bingebang.club","bingebang.sx","bingebox.st","bingebox24.org","bingeclock.com","bingeflix.tv","bingr.st","bintv.app","bowdtv.com","boxofficemojo.com","britishpathe.com","brokensilenze.net","bstsrs.in","btorrent.xyz","byutv.org","cabernetwork.github.io","cagematch.net","candlestream.xyz","canibinge.com","catflix.mov","cclm.cl","channelstore.roku.com","channelsurfer.tv","chiaki.site","chicagofilmarchives.org","chillflix.lol","chillnight.cc","cine-nest-nine.vercel.app","cine2am.org","cinebros.net","cinebytv.com","cinefork.net","cinefy.cc","cinejoy.pk","cinelite.st","cinelove.top","cinemacity.cc","cinemaos.in","cinemaos.live","cinemaos.me","cinemaos.tech","cinemata.org","cinematheque.fr","cineruv.website","cineshine.org","cinetaro.mov","cinetimes.org","cinetrii.com","cinezo.st","classics.nascar.com","classreal.com","clipbox.mov","closet-picks.com","cmv-tv.pages.dev","cno.to","commonsensemedia.org","comvie.lol","condensedaudiocatalog.com","corporate.tubitv.com","countdown.tv","crichd.es","crimsonfansubs.com","cringemdb.com","cuebox.tv","cxtvlive.com","cyneva.space","cytu.be","d3.downloadhub.tw","daddylive.app","daddylive.li","daddylive.mov","daddylive.pk","dailycommercials.com","dailymotion.com","dailyscript.com","daoban.lol","darkroom.film","ddlbase.com","deaffestonlinecinema.eventive.org","deafmovie.org","deafvideo.tv","defenceimagery.mod.uk","developer.themoviedb.org","digitaldreamdoor.com","digitaler-lesesaal.bundesarchiv.de","digitalfilmarchive.net","diostream.cc","disneynow.com","diva.sfsu.edu","dmtalkies.com","docs.wyzie.io","docyx.github.io","donghua4k.net","donghuastream.org","donkey.to","download.duafile.com","downloads-anymovies.co","downsub.com","dpan.tv","dramacountdown.com","dramaday.me","dramafren.org","dramahood.mom","dramahq.tv","dramanice.boo","dubmorrow.com","dulo.mov","dvdeez.top","dvidshub.net","easterneuropeanmovies.com","eddvault.notion.site","ee3.me","einthusan.tv","election.run","elsubtitle.com","en.kinorium.com","en.namu.wiki","enma.lol","entertainme.fun","episodecalendar.com","episodehive.com","esp32.nontonx.com","europeanfilmgateway.eu","ev01.ws","everythingmoe.com","ext.to","extranet.torrentbay.st","eztvx.to","falconstreams.st","fameboxd.com","famelack.com","fanedit.org","fantasticsoda.com","fawanews.sc","fawesome.tv","fbstream.st","fcast.org","fctv33go.quest","ferrolho.github.io","filmdilemma.com","filmfans.org","filmgo.live","filmmuseum.at","filmo.domains","filmo.platfo.es","filmo.to","filmpolski.pl","filmportal.de","filmpreservation.org","films.waploaded.com","filmzie.com","find-movie.info","fireflix4.pages.dev","fishystream-app.pages.dev","flexget.com","fli.cx","flickchart.com","flickmetrix.com","flickystream.mov","flikhub.net","flive.st","flixer.cx","flixer.gd","flixer.su","flixfusion.cyou","flixheaven.com","flixhouse.com","flixtrz.com","flixvo.fun","flixvo.pro","flixwatch.co","flyflix.app","flystream.net","fmfau.com","fmhy.net","footballia.eu","footballia.net","footballorgin.com","foundfootagecritic.com","fprime.at","framextv.cc","framextv.fun","framextv.tech","framextv.xyz","free-movies.to","freef1.online","freegreatmovies.com","freestreams-live1k.pk","freesub.live","freetvgarden.com","freetvz.com","fsharetv.co","full90.org","fullmatchshows.com","fullraces.com","funniermoments.net","futbol-x.top","futbol-x.xyz","galaxymovies.app","ghostflix.st","ghostflix.top","globalfreetv.com","globalshakespeares.mit.edu","go.aftvnews.com","goplay.su","gotaku.ch","gotaku.li","gotaku.to","gptsubtitler.com","grand.spacedom.vip","graph.org","greyboxtv.stream","grindhousedatabase.com","guides.viren070.me","guidetv.live","gurux.sportsguru.st","hancinema.net","hayase.watch","hdclump.com","hdencode.org","hdhub4u.fr","hdplay4u.tv","hdtoday.com.tr","heartives.pages.dev","hexa.su","hi10anime.com","hianime.help","hinatatv.site","hindmoviez.cafe","historicfilms.com","hivex.stream","hkmdb.com","hollymoviehd.cc","holodex.net","homemovies100.it","hoofoot.net","hoopladigital.com","huh.xdmovies.wtf","huhu.to","huntleyarchives.com","hydrahd.app","hydrahd.com","hydrahd.info","iamscum.wordpress.com","icheckmovies.com","ifiarchiveplayer.ie","igmdb.com","igotaku.to","images.defence.gov.au","imcdb.org","imdb.com","imfdb.org","imovies.st","imsdb.com","index.fansubcar.tel","indexsubtitle.cc","indiancine.ma","instant.io","iptv-player.me","iptv-web.app","iptv.community","iptv.surf","iptvplayer.stream","isliberty.org","itasha.live","iwm.org.uk","japanesetorrents.wordpress.com","jjba.lol","jjba.site","joinpeertube.org","jubler.org","justanime.to","justindex.cc","justsubtitles.com","justwatch.com","kaa.lt","kaizoku.site","kanopy.com","kaptain.stream","kawaiianime.cc","kayoanime.com","kcnawatch.us","kdesa.app","kdesa.stream","kids-in-mind.com","kimoitv.com","kinohd.app","kinora.lol","kissasian.com.gr","kissbae.com","kisskh.club","kisskh.dk","kisskh.id","kisskh.is","kisskh.ovh","kissneo.co","kitsu.io","kitsunekko.net","kmmovies.shop","kodasusaka.com","koddo.to","kodi.tv","kofi.mov","koianime.lol","kontrast.top","kool.ws","koreandrama.org","koryo.tv","kototv.to","kuroiru.co","kuroko.cc","kyren.moe","lardbit.github.io","lecinemaclub.com","lemovie.site","letterboxd.com","levidia.ch","li-ma.nl","lightcone.org","lightflix.app","limetorrents.fun","listal.com","livechart.me","livelive24.com","livelive24.st","livepush.io","livetv.sx","livextv.hybrows.workers.dev","lmanime.com","loc.gov","locatarr.github.io","lookmovie0.to","lookmovie2.la","lookmovie2.to","lookmovie4.to","lookmovie5.to","lookmovie6.to","luciferdonghua.in","lumotv.co.uk","lunarx.to","m-zone.cc","m-zone.org","m2box.org","m3u-ip.tv","m3u4u.com","m4uhd.vip","mapple.fun","matchora.st","mdblist.com","medeberiya.net","media.tung.download","megacartoons.net","meguanime.com","meiji.filmarchives.jp","meowly.qzz.io","meowtv.ru","mgdb.himitsukichi.com","mikeyguinness.com","mikuinv.apicalshark.dedyn.io","milkbox.fyi","mirrors.futx.fs.kg","mirrors.st","miru.js.org","miruro.cx","miruro.to","mizuki.to","mkissa.to","mkvbase.site","mkvdefaulttrackchanger.pages.dev","mkvdrama.net","mlblive.net","mmareplayall.com","moanatv.lfmx.app","moanatv.live","modlist.in","moonflix.com","moonflix.website","motomundo.net","mov-cli.github.io","movi47.site","movie-censorship.com","movie-locations.com","movie-sync-app.web.app","moviebite.org","moviebox.co","movieboxonline.net","movieclip.co.uk","movielens.org","movieloci.com","moviemistakes.com","movienerds.site","movienig.ht","movieo.me","movieparadise.org","moviepire.ru","movieplex.online","moviepooper.com","moviescenemap.com","moviescountdown.com","moviesfoundonline.com","moviesnipipay.me","moviestowatch.top","movingimage.nls.uk","movy.fyi","movy.sx","mrqe.com","msearch.vercel.app","multishows.top","myanimelist.net","myasiantv.com.bz","mydramalist.com","myepisodes.com","myrunningman.com","naijavault.com","nbamonster.com","nekobt.to","nekowatch.xyz","nepu.app","nepu.io","nepu.is","netflix.com","netnaija.film","netplayz.icu","netshows.xyz","new.katmoviehd.top","nexa.mov","next-episode.net","nextpvr.com","nfb.ca","nfl-replays.com","nfl-video.com","nflixtv.cc","nfsa.gov.au","ngataonga.org.nz","nibl.co.uk","nicovideo.jp","nikse.dk","nilaoda.github.io","nls.uk","nmovies.cc","nocturne.rip","nomorflix.cc","nomorflix.com","nontonflix.com","nosmokingbandit.github.io","notebin.de","notflixtv.com","nothing-to-watch.port80.ch","notscare.me","novahd.cc","novamovie.net","noxx.gg","ntv.cx","ntv.st","ntvs.cx","ntvx.link","nukkard.com","numb3rs.stream","nuuh.lat","nuvio-plugin-library.vercel.app","nuvio.tv","nuvio.wiki","nuviohub.pages.dev","nuviosync.com","nyaa.iss.ink","nyaa.iss.one","nyaa.si","nzonscreen.com","odysee.com","officialmoviebox.com","offside.st","og.trakt.tv","oha.to","ok.ru","olamovies.dad","old.way2movies.vip","olympiclive.me","omega.gg","ondemand.st","ondemandchina.com","onhockey.tv","onionplay.ae","openculture.com","opensubtitles.com","opensubtitles.org","otcs.minuspoint.com","overtakefans.com","pahe.ink","pahenime.com","panix.com","paste.to","pawflix.foo.ng","phi-phenomenon.org","phland.org","phonofilm.cc","pikahd.co","piratexplay.cc","piratexplay.com","pitsport.st","play.history.com","play.xumo.com","play4u.org","playary.com","player.bfi.org.uk","playlists.at","pluto.tv","popcornflix.com","popcornmovies.st","powder.media","ppv.bi","ppv.ms","ppv.rw","ppv.st","ppv.tj","ppv.ug","ppvs.pk","pressplayz.top","primeshows.org","primewire.mov","primewire.nexus","primewire.pw","primewire.zip","projectjust.xyz","prowlarr.com","psarips.is","pstream.site","publicdomainmovie.net","publicdomaintorrents.info","puffer.stanford.edu","pwrestling.com","pymedusa.com","pytranscriber.github.io","qgustavor.github.io","quiz.wyzie.io","quodb.com","racinglap.net","racz.to","radarr.video","rar.to","rarbglite.github.io","raredoramas.com","rarefilmm.com","ratingraph.com","ravencentri.cc","react.tv","realfight.top","reanime.cz","reanime.wtf","redbull.tv","redflix.ac","redflix.fans","reedstreams.link","reedstreams.pk","reedstreams.st","reeflix.st","reelby.st","reelix.ac","reelscary.com","reindex.to","relatedanime.com","releases.com","replay-exc.pages.dev","replay.nontonx.com","rerace.lol","restatus.me","retroflix.org","retrostrange.com","revoldiv.com","ridomovie.to","rips.cc","rivestream.app","rivestream.cz","rivestream.pro","rivestream.st","rivo.st","rlsxtvt.icu","rmz.cr","rmzmirrors.com","rottentomatoes.com","roxiestreams.biz","roxiestreams.cc","roxiestreams.info","roxiestreams.su","rstream.app","rugby24.net","rumble.com","runpee.com","russianfilmhub.com","rutracker.org","rutube.ru","sakusaku.to","samsungtvplus.com","savesubs.com","schizoduckie.github.io","scorezonetv.cv","screenscape.me","scripts-onscreen.com","scripts.com","scriptslug.com","seadex.moe","seadex.pages.dev","seanime.app","search-ace.stream","search.extto.com","search.streamcheck.pro","serializd.com","seriesgraph.com","seriesvault.org","seriesvault.win","shanaproject.com","sharebb.me","shonen.to","shortoftheweek.com","shortverse.com","shotonwhat.com","shout-tv.com","showbox.media","showroom-live.com","showrss.info","shrooms.llc","shuttletv.me","shuttletv.pk","signonscreen.com","simkl.com","simplyscripts.com","sinya.st","siptv.eu","skystream.site","sleepy.lat","smacke.net","smarttubeapp.github.io","smashystream.xyz","snugtv.one","soccerfull.net","solidaritycinema.com","sonarr.tv","sorz.github.io","sotproxy.ext.io","sozo.azamov.me","space.olamovies.dad","spacedom.live","spacedom.vip","spaghetti-western.net","spelunkr.tv","sport-video-archive.pages.dev","sport-video.org.ua","sportarr.net","sportontv.stream","sports4u.st","sportsbite.org","sportsurges.st","sprocketschool.org","squidtv.net","srstop.link","ssrmovies.blue","stagatv.com","starringthecomputer.com","status.banime.top","status.miruro.com","status.streamea.st","stellar.rip","stiftung-imai.de","streamcorner.cloud","streamcorner.foo","streamcorner.fun","streameast.cf","streameast.ch","streameast.fi","streameast.ga","streameast.ph","streamex.hn","streamex.ws","streamfree.top","streamic.st","streaming.cineverse.com","streamingunity.day","streamsports99.is","streamsports99.website","streamtim.com","streamwatch.online","stremio-addons.net","stremio.ar0.eu","stremio.com","stremioorigin.com","strexoplayer.onrender.com","strims24.st","strmcrnr.st","strmfree.link","strmfree.pk","strmfree.st","strumyk.domains","strumyk.pk","stumfilm.dk","sub-scene.com","sub.wyzie.io","subconverter.com","subdl.com","subliminal.readthedocs.io","subs4free.info","subshifter.bitsnbites.eu","subsl.top","subslikescript.com","subsource.net","substital.com","subtitld.org","subtitlecat.com","subtitlefixer.com","subtitleone.cc","subtitletools.com","subtitlist.com","subvault.tv","suggestream.com","supercartoons.net","supernova.to","sv-archive.surge.sh","svstream.cc","sweetfox.st","syedgakbar.com","sync.coconono.org","syncler.net","taiga.moe","taizen.moe","take2tv.org","talpasearch.com","tap4sport.link","tap4sport.st","taroflix.net","taste.io","tastedive.com","tatakai.app","tatakai.me","taylor.fyi","tbeezy.github.io","teamup.com","texasarchive.org","tfpdl.se","tfpdl.to","the-classic-movies.com","the-numbers.com","thecriterioncloset.com","thedaddy.li","thedigitaltheater.com","theindex.moe","theintrodb.org","themoviedb.org","themoviespoiler.com","thenkiri.com","thepiratebay.org","therokuchannel.roku.com","theshowgrid.com","thesilentlibrary.com","thetvapp.plus","thetvdb.com","thewh1teagle.github.io","thewiki.moe","thewutangcollection.com","theyshootpictures.com","theyshootzombies.com","thugtv.cc","tiii.me","tim-streams.com","timesoccertv.com","timstreams.co.rw","titantv.com","tivimate.com","tiz-cycling.tv","tizentube.app","todaytvseries1.com","toflix.co","tokyoinsider.com","tokyotosho.info","tokyvideo.com","tom-moroney.com","tonitrus.live","tonitrus.online","tonitrus.site","tonitrus.stream","toonamiaftermath.com","toontales.net","topsrs.day","torlink.bairon.dev","torrentsurf.to","totalsport-ek.st","trace.moe","trailerpunk.com","transcripts.foreverdreaming.org","translatesubtitles.co","translatesubtitles.com","travelfilmarchive.com","troypoint.com","tsukihime.org","tsukuyomi.tv","tubitv.com","turboscribe.ai","tv.jest.one","tvark.org","tvatlas.app","tvchannellists.com","tvchart.benmiz.com","tvcharts.co","tvexplorer.live","tvids.me","tvids.net","tvids.to","tvmaze.com","tvnow.st","tvsboy.com","tvshows.ac","tvshows4mobile.org","twcclassics.com","twitch.tv","typetype.video","ubu.com","ukgameshows.com","ultimedia.com","unanimated.github.io","unogs.com","unpackerr.zip","up-next.dontwanttos.top","uptime.ibbylabs.dev","uruworks.net","v2.sportsurge.net","v2.streameast.ga","v5.gostreameast.link","vanillo.tv","vaughn.live","vaultplayer.co.uk","vavoo.to","veed.io","vegaplay.im","vflix.pages.dev","vidbox.wtf","viddsee.com","videa.hu","videodictionary.kwebpia.net","videohelp.com","vidflix.live","vidplay.to","vimeo.com","vipleague.li","vipotv.com","vivarium.cx","vivarium.st","vknext.net","vkvideo.ru","vole.wtf","vuflix.co","vumeto.live","vyla.cc","vyla.qzz.io","vysetv.cc","watch-tvseries.net","watch-wrestling.eu","watch.cinewave.qzz.io","watch.corsflix.dpdns.org","watch.corsflix.net","watch.foundtv.com","watch.plex.tv","watch.sling.com","watch.typetype.video","watch.versusmedia.com","watchanimez.me","watched.cx","watchorbit.me","watchprowrestling.store","watchreplay.net","watchseries.bar","watchseries.domains","watchseries.show","watchsports.su","watchttn.com","watchtvs.live","watchwave.pro","watchwrestling.ae","way2movies.live","way2movies.vip","wco.tv","wcoanimedub.tv","wcoanimesub.tv","wcoflix.tv","wcoforever.net","wcostatus.com","wcostream.tv","web.nxsha.app","web.stremio.com","web.watchargo.com","webosbrew.org","webtorrent.io","weebtube.cc","wetrakr.com","whatismymovie.com","whats-on-netflix.com","whatsatmovie.com","whattowatchon.tv","whenjumpscare.com","whentostream.com","wheredidtheyfilmthat.co.uk","wheresthejump.com","wheresthescares.com","whereyouwatch.com","wiki.bakabt.me","wiki.d-addicts.com","wiki.hayase.watch","wiki.servarr.com","willowmovies.com","wispydocs.pages.dev","withsubtitles.com","wiztorrent.com","wolftv.st","worldnews24.tv","worldscinema.org","wotaku.wiki","ww1.goojara.to","ww1.yesmovies.ag","www4.fusionmovies.to","xdaforums.com","xdmovies.com","xtreme-wrestling-downloads.com","yenime.net","yeshd.net","yfanefa.com","yifymovies.xyz","yifystatus.com","yifysubtitles.ch","yomi.to","youflex.top","youplex.cc","youplex.site","yourcountdown.to","youshows.org","youtube.com","yow.tv","yt.vyla.cc","ytch.tv","yts-subs.com","yts.pw","ytsproxies.com","ytsubdl.com","yukisubs.wordpress.com","yumezone.live","zangetsu.online","zanix.tr","zen-bu.cc","zenox.lol","zero1cine.com","zetmoon.live","zhangboheng.github.io","zoryva.me","zxcstream.com"];
+
+
+
+// Search context only: these services are not whole-site bans. Inventory and
+// category sources are recorded in research/2026-10-29-media-discovery-search.md.
+const MEDIA_DISCOVERY_PLATFORMS = [
+    "dedigger.com", "filepursuit.com", "searchfiles.de", "filesearch.link",
+    "mediafiretrend.com", "searchshared.info", "meawfy.com", "eyedex.org",
+    "uvrx.com", "faganfinder.com", "searchftps.net", "mmnt.ru",
+    "drive.google.com", "mega.nz", "mega.io", "mediafire.com", "4shared.com",
+    "dropbox.com", "gofile.io", "archive.org",
+    "images.google.com", "lens.google.com", "images.search.yahoo.com", "video.search.yahoo.com",
+    "tineye.com", "pimeyes.com", "lenso.ai", "facecheck.id",
+    "gettyimages.com", "istockphoto.com", "shutterstock.com", "stock.adobe.com",
+    "alamy.com", "dreamstime.com", "depositphotos.com", "123rf.com",
+    "pexels.com", "pixabay.com", "unsplash.com", "freepik.com",
+    "giphy.com", "tenor.com", "photobucket.com", "imgur.com",
+    "youtube.com", "vimeo.com", "dailymotion.com"
+];
+const MEDIA_DISCOVERY_NAMES = /(?:^|[^\p{L}\p{N}])(?:de[\s_-]*digger|file[\s_-]*pursuit|searchfiles|filesearch|mediafire(?:trend)?|searchshared|meawfy|eyedex|uvrx|google[\s_-]*drive|gdrive|drive\.google\.com|mega\.(?:nz|io)|4shared|dropbox|gofile|archive\.org|google[\s_-]+(?:images|videos)|(?:file|media|image|video)[\s_-]+(?:search|finder)|(?:shared|public)[\s_-]+(?:files|folders)|open[\s_-]+directories)(?:$|[^\p{L}\p{N}])/iu;
+// Promote suggestive/exposure contributors to independent negative signals on
+// media discovery surfaces. Neutral words (photos, files, models) stay neutral.
+const MEDIA_DISCOVERY_MARKERS = /(?:^|[^\p{L}\p{N}])(?:adult|adults|mature|explicit|spicy|steamy|sexy|sensual|seductive|sultry|raunchy|racy|risque|suggestive|provocative|revealing|intimate|uncensored|unfiltered|uncut|sensitive|leaks?|leaked|topless|bottomless|unclothed|undressed|undressing|stripping|striptease|lingerie|underwear|bikinis?|thongs?|boudoir|pin[\s_-]*ups?|cleavage|underboob|busty|voluptuous|thicc|thirst[\s_-]*traps?)(?:$|[^\p{L}\p{N}])/iu;
+const AGE_RESTRICTED_SEARCH_MARKER = /(?:^|[^\p{L}\p{N}])(?:18\s*\+|18[\s_.-]*plus|eighteen[\s_.-]+plus)(?=$|[^\p{L}\p{N}])/iu;
+function isMediaDiscoverySearchUrl(value) {
+    let url;
+    try {
+        url = new URL(String(value || ""));
+    }
+    catch {
+        return false;
+    }
+    if (!["http:", "https:"].includes(url.protocol))
+        return false;
+    // Explicit image/video routes also cover metasearch and self-hosted engines.
+    if (/(?:^|\/)(?:images?|videos?|photos?|media)(?:\/|$)/iu.test(url.pathname))
+        return true;
+    return [...url.searchParams].some(([name, mode]) => /^(?:tbm|udm|ia|iax|category|categories|type|t)$/iu.test(name)
+        && (/^(?:isch|vid|images?|videos?|photos?|media)$/iu.test(mode)
+            || (name.toLowerCase() === "udm" && /^(?:2|7)$/u.test(mode))));
+}
+function containsExplicitMediaLabel(value) {
+    return containsContextualExplicitMedia(value);
+}
+// Mixed-use platforms supply context only for search/tag/community navigation.
+// Ordinary page prose, unrelated hosts, and generic searches retain their own
+// policy. Existing explicit terms and permanently denied sites still apply.
+const CONTEXTUAL_SEARCH_PLATFORMS = [
+    "reddit.com", "deviantart.com", "artstation.com", "pixiv.net",
+    "behance.net", "newgrounds.com", "furaffinity.net", "tumblr.com",
+    "artmajeur.com", "inkbunny.net", "sofurry.com", "weasyl.com",
+    "saatchiart.com", "fineartamerica.com", "flickr.com", "500px.com",
+    "pinterest.com", "pinterest.co.uk", "x.com", "twitter.com", "bsky.app",
+    "patreon.com", "itch.io", "discord.com", "discordapp.com", ...MEDIA_DISCOVERY_PLATFORMS
+];
+const CONTEXTUAL_SEARCH_NAMES = /(?:^|[^\p{L}\p{N}])(?:reddit|deviantart|artstation|pixiv|behance|newgrounds|fur[\s_-]*affinity|artmajeur|inkbunny|sofurry|weasyl|saatchi[\s_-]*art|fine[\s_-]*art[\s_-]*america|flickr|500px|tumblr|pinterest|twitter|x\.com|bluesky|bsky\.app|patreon|itch\.io|discord)(?:$|[^\p{L}\p{N}])/iu;
+const CONTEXTUAL_SEARCH_MARKERS = /(?:^|[^\p{L}\p{N}])(?:sex|sexual|nud|nuds|nude|nudes|nudity|naked|erotic|erotica|lewd|fetish|uncensored|nsfw|r[\s_-]*18g?|成人向け|成人向|(?:adult|mature|explicit)[\s_-]+content)(?:$|[^\p{L}\p{N}])/iu;
+const fmhyBaseline = new Set(fmhyHosts);
+let fmhyAdditional = new Set();
+function isFmhyHost(hostname) {
+    let host = hostname.toLowerCase().replace(/\.$/u, "");
+    while (host.includes(".")) {
+        if (fmhyBaseline.has(host) || fmhyAdditional.has(host))
+            return true;
+        host = host.slice(host.indexOf(".") + 1);
+    }
+    return false;
+}
+// Classic content scripts execute at document start. Enforce the signed list
+// synchronously and recheck the page as soon as new directory entries arrive.
+function observeFmhyHosts(recheck) {
+    const api = globalThis.browser;
+    if (!api?.storage?.local)
+        return;
+    const apply = (hosts) => {
+        if (!Array.isArray(hosts) || hosts.length > 4000)
+            return;
+        fmhyAdditional = new Set(hosts.filter(host => typeof host === "string" && /^[a-z0-9.-]+\.[a-z]+$/u.test(host)));
+        if (fmhyAdditional.size && isFmhyHost(location.hostname || ""))
+            recheck();
+    };
+    let changed = false;
+    api.storage.onChanged?.addListener((changes, area) => {
+        if (area !== "local" || !changes.fmhyAdditionalHosts)
+            return;
+        changed = true;
+        apply(changes.fmhyAdditionalHosts.newValue);
+    });
+    const load = async () => {
+        const value = await api.storage.local.get("fmhyAdditionalHosts");
+        if (!changed)
+            apply(value.fmhyAdditionalHosts);
+    };
+    void load().catch(() => { });
+}
+// Reviewed catalog titles and IMDb IDs. Keep names scoped to media sites.
+// Numeric TMDB keys can collide with unrelated sites' local IDs or TV shows.
+const reviewedMovie = /(?:^|[^\p{L}\p{N}])(?:(?:9|nine)[\s._+–—-]*songs|shortbus|nymphomaniac|in[\s._+-]+the[\s._+-]+realm[\s._+-]+of[\s._+-]+the[\s._+-]+senses|ai[\s._+-]+no[\s._+-]+korida|愛のコリーダ|tt(?:0411705|0367027|1937390|2382009|0074102))(?=$|[^\p{L}\p{N}])/iu;
+const reviewedTmdb = /^(?:27|1378|258216|249397|5879)$/u;
+const tmdbCatalog = /(?:^|\.)(?:arrowtv\.net|cinezo\.st|1waves\.gd|cno\.to|themoviedb\.org)$/iu;
+const restrictedRating = /(?:^|[^\p{L}\p{N}])(?:nc[\s._-]*17|rated[\s._-]+x|x[\s._-]*rated|adults?[\s._-]+only)(?:$|[^\p{L}\p{N}])/iu;
+function blockedCatalogLabel(value) {
+    const decoded = contextualSearchDecode(value);
+    if (reviewedMovie.test(decoded) || restrictedRating.test(decoded) || AGE_RESTRICTED_SEARCH_MARKER.test(decoded))
+        return true;
+    if (!MEDIA_DISCOVERY_MARKERS.test(decoded) && !CONTEXTUAL_SEARCH_MARKERS.test(decoded))
+        return false;
+    const evidence = normalizeAutomaticExplicitText(decoded);
+    return MEDIA_DISCOVERY_MARKERS.test(evidence) || CONTEXTUAL_SEARCH_MARKERS.test(evidence);
+}
+function blockedCatalogUrl(url) {
+    if (!/^https?:$/u.test(url.protocol) || !isFmhyHost(url.hostname))
+        return false;
+    const hash = url.hash.replace(/^#!?/u, "");
+    const [route, params] = hash.split("?", 2);
+    for (const path of [url.pathname, route]) {
+        const decoded = contextualSearchDecode(path);
+        if (reviewedMovie.test(decoded))
+            return true;
+        const id = /(?:^|\/)movies?\/(\d+)(?=[-/.]|$)/iu.exec(decoded)?.[1];
+        if (id && tmdbCatalog.test(url.hostname.replace(/\.$/u, "")) && reviewedTmdb.test(id))
+            return true;
+        const text = /(?:^|\/)(?:movies?|films?|watch|title|details?|genres?|keywords?|collections?|discover|explore|videos?|search|tags?|browse|category|stream|play)[/._-]+(.+)/iu.exec(decoded)?.[1];
+        if (text && blockedCatalogLabel(text))
+            return true;
+    }
+    for (const fields of [url.searchParams, new URLSearchParams(params || (route.includes("=") ? route : ""))]) {
+        for (const [key, value] of fields) {
+            if (/^(?:title|name|movie|keyword|genre|category|filter|s|q|search|query|imdb(?:_?id)?)$/iu.test(key) && blockedCatalogLabel(value))
+                return true;
+            if (/^tmdb(?:_?id)?$/iu.test(key) && reviewedTmdb.test(value) && !/\b(?:tv|series)\b/iu.test(url.pathname + " " + fields.get("type")))
+                return true;
+        }
+    }
+    return false;
+}
+const comicSearchBoundary = "(?:^|[^\\p{L}\\p{N}])";
+const comicSearchEnd = "(?:$|[^\\p{L}\\p{N}])";
+const comicSearchGenres = "(?:comics?|manga|manhwa|manhua|mawha|webtoons?|doujin(?:shi)?)";
+const comicSearchMarker = "(?:adults?|mature|uncensored|lewd|erotica?|explicit|smut|ecchi|nsfw|hentai|porn|r[\\s_-]*1[89]|1[89](?:\\s*\\+|[\\s_-]*plus))";
+const ageSearchMarker = "(?:18\\s*\\+|18[\\s_-]*plus)";
+const ageSearchMedia = "(?:videos?|vids?|photos?|pics?|images?|gifs?|clips?|comics?|manga|manhwa|manhua|webtoons?)";
+const EXPLICIT_COMIC_OR_AGE_SEARCH_PATTERNS = [
+    `${comicSearchBoundary}(?:${comicSearchMarker}[\\s_.-]*${comicSearchGenres}|${comicSearchGenres}[\\s_.-]*${comicSearchMarker})${comicSearchEnd}`,
+    `${comicSearchBoundary}(?:${ageSearchMarker}[\\s_-]+${ageSearchMedia}|${ageSearchMedia}[\\s_-]+${ageSearchMarker})${comicSearchEnd}`
+];
+function containsExplicitComicOrAgeSearch(value) {
+    return EXPLICIT_COMIC_OR_AGE_SEARCH_PATTERNS.some(pattern => new RegExp(pattern, "iu").test(value));
+}
+function contextualSearchDecode(value) {
+    return normalizeExplicitVocabulary(decodeSearchQueryValue(value));
+}
+// Bounded aliases and concatenated blocked words; never fuzzy-match arbitrary
+// substrings such as Middlesex, nudging, or an alphanumeric product identifier.
+function containsExplicitSearchVariants(query) {
+    return containsExplicitSearchAliases(normalizeAutomaticExplicitText(contextualSearchDecode(query)));
+}
+function containsContextualExplicitSearch(query, hostname = "", includeRedditShorthand = true, mediaDiscovery = false) {
+    const decoded = contextualSearchDecode(query);
+    // Search intent is deliberately stricter than URL/page prose. Check before
+    // ordinary-phrase removal: even "18+ travel insurance" is a typed age query.
+    if (AGE_RESTRICTED_SEARCH_MARKER.test(decoded))
+        return true;
+    // Consume only established ordinary phrases. Separate explicit intent in
+    // the same query remains available to the media/alias checks.
+    const evidence = normalizeAutomaticExplicitText(decoded);
+    if (containsContextualExplicitMedia(evidence))
+        return true;
+    if (containsExplicitSearchVariants(evidence))
+        return true;
+    if (containsExplicitComicOrAgeSearch(evidence))
+        return true;
+    const normalized = evidence.replace(/3/gu, "e").replace(/0/gu, "o");
+    const host = hostname.toLowerCase().replace(/\.$/u, "");
+    const platform = CONTEXTUAL_SEARCH_PLATFORMS.some(domain => host === domain || host.endsWith(`.${domain}`));
+    const catalog = isFmhyHost(host);
+    if (catalog && (reviewedMovie.test(decoded) || restrictedRating.test(decoded)))
+        return true;
+    const discovery = catalog || mediaDiscovery || MEDIA_DISCOVERY_PLATFORMS.some(domain => host === domain || host.endsWith(`.${domain}`))
+        || MEDIA_DISCOVERY_NAMES.test(decoded);
+    if (discovery && (CONTEXTUAL_SEARCH_MARKERS.test(normalized) || MEDIA_DISCOVERY_MARKERS.test(normalized)))
+        return true;
+    if ((host === "itch.io" || host.endsWith(".itch.io"))
+        && /(?:^|[/#])tag-adult(?:$|[/?.#])/iu.test(decoded))
+        return true;
+    // Bare x/xx are unsafe Reddit discovery queries, but not general keywords:
+    // preserve Xbox, SpaceX, X-Men, ordinary post URLs, and in-progress typing.
+    const reddit = host === "reddit.com" || host.endsWith(".reddit.com");
+    if (reddit && ((includeRedditShorthand && /^\s*x{1,2}\s*$/iu.test(decoded))
+        || /(?:^|[^\p{L}\p{N}])(?:(?:adult|unreviewed)[\s_-]+videos?|x{1,2}[\s_-]+(?:videos?|photos?|pics?))(?:$|[^\p{L}\p{N}])/iu.test(decoded)))
+        return true;
+    return (platform || CONTEXTUAL_SEARCH_NAMES.test(decoded)) && CONTEXTUAL_SEARCH_MARKERS.test(normalized);
+}
+function matchContextualExplicitSearchUrl(value) {
+    if (searchQueries(value).some(({ query, hostname }) => containsContextualExplicitSearch(query, hostname, true, isMediaDiscoverySearchUrl(value))))
+        return true;
+    try {
+        const url = new URL(String(value || ""));
+        return ["http:", "https:"].includes(url.protocol)
+            && (blockedCatalogUrl(url) || [url.pathname, url.hash.split("?", 1)[0]].some(path => containsMultilingualExplicitText(contextualSearchDecode(path))));
+    }
+    catch {
+        return false;
+    }
+}
+// XXX occurs in document IDs, tracking values and Roman numerals. It is only
+// an explicit URL signal in actual search text, never an arbitrary URL substring.
+function containsExplicitXxxSearchText(query) {
+    return /(?:^|[^\p{L}\p{N}])x{3,}(?:$|[^\p{L}\p{N}]|videos?\b|vids?\b|photos?\b|pics?\b|porn\b)/iu.test(normalizeAutomaticExplicitText(contextualSearchDecode(query)));
+}
+function matchExplicitXxxSearchUrl(value) {
+    return searchQueries(value).some(({ query }) => containsExplicitXxxSearchText(query));
+}
 /* eslint-enable no-unused-vars */
 // END GENERATED EXPLICIT MEDIA CONTEXT
 // BEGIN GENERATED SEARCH RESULT HELPERS
@@ -504,8 +831,16 @@ function googleSearchResultDestinations(anchor) {
 }
 /* eslint-enable no-unused-vars */
 // END GENERATED SEARCH RESULT HELPERS
+  let catalog = isFmhyHost(currentHost);
+  const catalogCard = 'article, li, figure, .movie-card, .film-poster, .film_list-wrap .flw-item, .swiper-slide, [data-movie-id], [data-testid="movie-card"]';
+  const explicitRating = value => /^(?:x{1,3}|r18\+?)$/iu.test(String(value || '').trim());
+  const catalogLink = link => {
+    if (!catalog || !link.href) return false;
+    try { return blockedCatalogUrl(new URL(link.href, location.href)); } catch { return false; }
+  };
   const classifyExplicitTitle = value => {
     const text = String(value || '').normalize('NFKC').replace(/[\u200b-\u200d\ufeff]/g, '');
+    if (catalog && reviewedMovie.test(text)) return true;
     if (containsContextualExplicitMedia(text)) return true;
     if (/(?:^|[^\p{L}\p{N}])(?:r[\s_.-]*34|rule[\s_.-]*34|p[\s_.-]*[o0][\s_.-]*r[\s_.-]*n|s[\s_.-]*3[\s_.-]*x|nud(?:s|3s?)?|(?:s[e3]x|nud(?:s|[e3]s?)?|p[o0]rn|r34|nsfw){2,})(?:$|[^\p{L}\p{N}]|videos?\b|photos?\b|pics?\b)/iu.test(text)) return true;
     // Catalog titles use XXX without a following word such as "videos".
@@ -515,16 +850,17 @@ function googleSearchResultDestinations(anchor) {
     return /(?:^|[^a-z0-9])(?:porn(?:ography|ographic)?|p0rn|hentai|nsfw|gonewild|onlyfans|fansly|blowjob|cumshot)(?:$|[^a-z0-9])|\b(?:nude|naked|sex|xxx)\s+(?:videos?|photos?|tapes?)\b/i.test(text)
       || (isContextualPlatform && /(?:^|[^\p{L}\p{N}])(?:sex|sexual|nude|nudes|nudity|naked|erotic|erotica|lewd|fetish|uncensored|r[\s_-]*18g?|18\s*\+|成人向け|成人向|(?:adult|mature|explicit)[\s_-]+content)(?:$|[^\p{L}\p{N}])/iu.test(text));
   };
-  // Classification depends only on this text and the document's fixed host.
   // Compare the current text every time so recycled cards are reclassified.
-  // Weak keys release detached cards; retain at most four short inputs per node.
-  const titleClassifications = new WeakMap();
+  // Weak keys release detached cards; only cache short inputs.
+  let titleClassifications = new WeakMap();
   const explicitTitle = (value, element, field) => {
     const text = String(value || '');
     if (!text.trim()) return false;
+    if (catalog && field === 'direct' && (element.matches('h1, h2, h3, h4, a, button, [role="link"], [role="button"], [class*="title" i], [class*="genre" i], [class*="rating" i]')
+      || element.closest(catalogCard))) field = 'catalogText';
     const cached = element && titleClassifications.get(element);
     if (cached?.[field]?.text === text) return cached[field].result;
-    const result = classifyExplicitTitle(text);
+    const result = classifyExplicitTitle(text) || (catalog && field !== 'direct' && text.length <= 700 && blockedCatalogLabel(text));
     if (element && text.length <= 700) {
       const entries = cached || Object.create(null);
       entries[field] = { text, result };
@@ -532,13 +868,18 @@ function googleSearchResultDestinations(anchor) {
     }
     return result;
   };
-  const explicitStorefrontPage = () => {
+  const explicitDetailPage = () => {
     if (isReviewedExplicitPrintProductUrl(location.href)) return true;
+    if (catalogLink(location)) return true;
     const heading = [
       document.querySelector('h1')?.textContent,
       document.querySelector('meta[property="og:title"]')?.getAttribute('content'),
       document.title
     ].filter(Boolean).join(' ');
+    if (catalog) {
+      const rating = document.querySelector('meta[itemprop="contentRating"], meta[property="og:rating"]')?.content || '';
+      if (blockedCatalogLabel(heading) || explicitRating(rating) || blockedCatalogLabel(rating)) return true;
+    }
     if (!heading || !explicitTitle(heading)) return false;
     const storefrontText = (document.body?.innerText || '').slice(0, 12000);
     return /(?:\b(?:availability\s*:|price\s*[:$]|(?:us|ca|au|nz)\s*\$\s*\d)|\b(?:out of stock|currently unavailable|no longer available|listing.{0,40}ended|ended by seller|add to cart|buy now|notify me when.{0,40}stock)\b|[$£€]\s*\d)/i.test(storefrontText);
@@ -664,6 +1005,13 @@ function googleSearchResultDestinations(anchor) {
   const mediaContainer = label => {
     const searchResult = googleSearchResultContainer(label);
     if (searchResult) return searchResult;
+    if (catalog) {
+      // Keep separate play/poster controls together without hiding adjacent tiles.
+      const card = label.closest(catalogCard);
+      if (card && card.querySelectorAll('img, video').length <= 2) return card;
+      const anchor = label.closest('a, [role="link"]');
+      if (anchor) return anchor;
+    }
     // Marketplace titles and images often use separate links. Select their
     // shared product card before the generic smallest-media fallback.
     const host = location.hostname.toLowerCase();
@@ -687,7 +1035,7 @@ function googleSearchResultDestinations(anchor) {
     for (let depth = 0; node && depth < 6; depth++, node = node.parentElement || node.getRootNode().host) {
       if (node === document.body || node === document.documentElement) break;
       const media = node.querySelectorAll('img, picture, video, canvas, [style*="background-image"]');
-      if (media.length > 4) break;
+      if (media.length > (catalog ? 1 : 4)) break;
       if (media.length || node.matches('img, video, picture')) return node;
     }
     return label.closest('a, button, [role="link"], [role="button"]') || label;
@@ -695,7 +1043,8 @@ function googleSearchResultDestinations(anchor) {
   const scan = (scopes = roots) => {
     if (!document.documentElement) return;
     observe(document);
-    if (explicitStorefrontPage()) {
+    if (explicitDetailPage()) {
+      if (catalog) conceal(document.documentElement);
       let blockedPage = '';
       try { blockedPage = runtime?.getURL?.('blocked.html') || ''; } catch { /* Fall back to concealing the product page. */ }
       if (blockedPage) {
@@ -719,7 +1068,7 @@ function googleSearchResultDestinations(anchor) {
       for (const link of selectAll(root, 'a[href], [role="link"]')) {
         if (link.closest('[contenteditable="true"]')) continue;
         const label = describe(link);
-        if (isReviewedExplicitPrintProductUrl(link.href) || (label.length <= 700 && explicitTitle(label, link, 'link'))) conceal(mediaContainer(link));
+        if (catalogLink(link) || isReviewedExplicitPrintProductUrl(link.href) || (label.length <= 700 && explicitTitle(label, link, 'link'))) conceal(mediaContainer(link));
       }
       for (const element of elements) {
         if (element.shadowRoot) { observe(element.shadowRoot); scanRoots.add(element.shadowRoot); }
@@ -728,14 +1077,17 @@ function googleSearchResultDestinations(anchor) {
           continue;
         }
         if (element.matches('script, style, textarea, input, [contenteditable="true"]') || element.closest('script, style, [contenteditable="true"]')) continue;
-        const label = [element.getAttribute('alt'), element.getAttribute('title'), element.getAttribute('aria-label'), element.getAttribute('data-title')].filter(Boolean).join(' ');
+        const label = [element.getAttribute('alt'), element.getAttribute('title'), element.getAttribute('aria-label'), element.getAttribute('data-title'),
+          catalog && element.getAttribute('data-rating'), catalog && element.getAttribute('data-original-title')].filter(Boolean).join(' ');
         // Short direct text catches catalog labels even if they use plain divs.
         let directText = '';
         for (const node of element.childNodes) if (node.nodeType === 3) directText += ' ' + node.textContent;
         directText = directText.trim();
-        if (explicitTitle(label, element, 'label') || (directText.length <= 180 && explicitTitle(directText, element, 'direct'))) {
+        if ((catalog && (explicitRating(element.getAttribute('data-rating')) || element.matches('[data-adult="true"], [data-nsfw="true"]')
+            || (element.matches('h2, h3, h4, [class*="title" i]') && element.textContent.length <= 180 && explicitTitle(element.textContent, element, 'heading'))))
+            || explicitTitle(label, element, 'label') || (directText.length <= 180 && explicitTitle(directText, element, 'direct'))) {
           const target = mediaContainer(element);
-          if (target !== element || element.matches('img, video, a, button, [role="link"], [role="button"]') || element.querySelector('img, video, picture') || (isMixedPlatform && !element.matches('main, nav, body, html'))) conceal(target);
+          if (target !== element || element.matches('img, video, a, button, [role="link"], [role="button"]') || element.querySelector('img, video, picture') || ((catalog || isMixedPlatform) && !element.matches('main, nav, body, html'))) conceal(target);
         }
       }
     }
@@ -796,7 +1148,7 @@ function googleSearchResultDestinations(anchor) {
     if (observers.has(root)) return;
     const observer = new MutationObserver(schedule);
     try {
-      observer.observe(root, {subtree:true, childList:true, characterData:true, attributes:true, attributeFilter:['alt','title','aria-label','data-title','data-testid','data-nsfw','data-adult','data-rating','data-x-restrict','author','data-author','author-name','href','class','aria-labelledby','name','value','aria-checked','checked','style']});
+      observer.observe(root, {subtree:true, childList:true, characterData:true, attributes:true, attributeFilter:['alt','title','aria-label','data-title','data-original-title','content','data-testid','data-nsfw','data-adult','data-rating','data-x-restrict','author','data-author','author-name','href','class','aria-labelledby','name','value','aria-checked','checked','style']});
       const style = document.createElement('style');
       style.textContent = '[data-vigil-explicit-media="blocked"] { display: none !important; visibility: hidden !important; pointer-events: none !important; }';
       (root === document ? document.documentElement : root).append(style);
@@ -819,13 +1171,13 @@ function googleSearchResultDestinations(anchor) {
       // Preserve cross-shadow context for immediate interaction checks.
       if (target && target.getRootNode() !== document) fullScanPending = true;
       flushScopes();
-    } else if (isX || isMixedPlatform) scan();
+    } else if (catalog || isX || isMixedPlatform) scan();
     for (const element of event.composedPath()) {
       if (!(element instanceof HTMLElement)) continue;
       if (element.matches('a[href], [role="link"]')) {
         const container = mediaContainer(element);
         const label = describe(container);
-        if (isReviewedExplicitPrintProductUrl(element.href) || explicitTitle(describe(element)) || (label.length <= 700 && explicitTitle(label))) {
+        if (catalogLink(element) || isReviewedExplicitPrintProductUrl(element.href) || explicitTitle(describe(element)) || (label.length <= 700 && explicitTitle(label))) {
           conceal(container);
           if (event.cancelable) event.preventDefault();
           event.stopImmediatePropagation();
@@ -870,6 +1222,12 @@ function googleSearchResultDestinations(anchor) {
   // document, losing a form, or changing its navigation history.
   runtime?.onMessage?.addListener(message => {
     if (message?.type === 'VIGIL_REQUEST_BROWSER_FILTER_HEALTH') reportHealth();
+  });
+  observeFmhyHosts(() => {
+    if (catalog) return;
+    catalog = true;
+    titleClassifications = new WeakMap();
+    reportHealth();
   });
   setInterval(reportHealth, 1500);
   reportHealth();

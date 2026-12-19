@@ -67,6 +67,8 @@ const PHONE_SOURCE_FILES = [
   "requirements-ios-tools.txt",
   "extension/google-safe-search.ts",
   "src/contextualExplicitSearch.ts",
+  "src/fmhyDirectory.ts",
+  "src/fmhyHosts.json",
   "src/browserStaticProtection.ts",
   "src/browserBypassDomains.ts",
   "src/redditAlternativeDomains.ts",

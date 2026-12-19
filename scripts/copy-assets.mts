@@ -45,12 +45,16 @@ const legacyBrowserPath = join(projectRoot, "ios/VigilBrowser/VigilSafariExtensi
 const brandIcon = (await readFile(join(projectRoot, "extension/icons/icon-128.png"))).toString("base64");
 const diagnosticHelpers = (await readFile(join(runtimeRoot, "src/blockPageDiagnostics.js"), "utf8")).replace(/^export /gmu, "");
 const legacyProtectionCss = `${PROTECTION_PAGE_CSS}\n.brand-mark { background-image: url("data:image/png;base64,${brandIcon}"); }`;
-const sharedMediaContext = (await readFile(join(runtimeRoot, "src/explicitMediaContext.js"), "utf8")).replace(/^export /gmu, "")
+const fmhySnapshot = JSON.stringify(JSON.parse(await readFile(join(runtimeRoot, "src/fmhyHosts.json"), "utf8")));
+const explicitMedia = (await readFile(join(runtimeRoot, "src/explicitMediaContext.js"), "utf8")).replace(/^export /gmu, "");
+const searchMatchers = "\n" + (await readFile(join(runtimeRoot, "src/searchQueryContext.js"), "utf8")).replace(/^export /gmu, "")
+  + "\nconst fmhyHosts = " + fmhySnapshot + ";\n"
+  + (await readFile(join(runtimeRoot, "src/contextualExplicitSearch.js"), "utf8"))
+    .replace(/^import .*$/gmu, "").replace(/^export /gmu, "");
+const sharedSearchContext = explicitMedia + searchMatchers;
+const sharedMediaContext = explicitMedia
   + "\n" + (await readFile(join(runtimeRoot, "src/explicitUrlContext.js"), "utf8"))
-    .replace(/^import .*\sfrom\s["'][^"']+["'];?\s*$/gmu, "").replace(/^export /gmu, "")
-  + "\n" + (await readFile(join(runtimeRoot, "src/searchQueryContext.js"), "utf8")).replace(/^export /gmu, "")
-  + "\n" + (await readFile(join(runtimeRoot, "src/contextualExplicitSearch.js"), "utf8"))
-    .replace(/^import .*\sfrom\s["'][^"']+["'];?\s*$/gmu, "").replace(/^export /gmu, "");
+    .replace(/^import .*$/gmu, "").replace(/^export /gmu, "") + searchMatchers;
 await writeFile(legacyBrowserPath, (await readFile(legacyBrowserPath, "utf8")).replace(
   /\/\/ BEGIN GENERATED EXPLICIT MEDIA CONTEXT[\s\S]*?\/\/ END GENERATED EXPLICIT MEDIA CONTEXT/u,
   () => `// BEGIN GENERATED EXPLICIT MEDIA CONTEXT\n/* eslint-disable no-unused-vars -- Shared matchers include helpers unused by this entry point. */\n${sharedMediaContext}/* eslint-enable no-unused-vars */\n// END GENERATED EXPLICIT MEDIA CONTEXT`
@@ -68,7 +72,10 @@ await writeFile(join(runtimeRoot, "extension/browser-protection-rules.json"), `$
 await cp(join(runtimeRoot, "extension/blocked-navigation.js"), join(projectRoot, "ios/VigilSocial/VigilYouTubeInteractionExtension/Resources/blocked-navigation.js"));
 const searchBreakBackground = await readFile(join(runtimeRoot, "extension/search-break-background.js"), "utf8");
 const searchBreakSafariPath = join(projectRoot, "ios/VigilSocial/VigilYouTubeInteractionExtension/Resources/youtube-background.js");
-const searchBreakSafariSource = await readFile(searchBreakSafariPath, "utf8");
+const directorySource = (await readFile(join(runtimeRoot, "src/fmhyDirectory.js"), "utf8")).replace(/^export /gmu, "");
+const directorySection = `// BEGIN GENERATED FMHY DIRECTORY\n(() => {\n${directorySource}\ninstallFmhyRefresh(browser, ${fmhySnapshot});\n})();\n// END GENERATED FMHY DIRECTORY`;
+const searchBreakSafariSource = (await readFile(searchBreakSafariPath, "utf8")).replace(
+  /\/\/ BEGIN GENERATED FMHY DIRECTORY[\s\S]*?\/\/ END GENERATED FMHY DIRECTORY/u, () => directorySection);
 const searchBreakSection = `// BEGIN GENERATED SEARCH BREAK\n${searchBreakBackground}// END GENERATED SEARCH BREAK`;
 await writeFile(searchBreakSafariPath, searchBreakSafariSource.includes("// BEGIN GENERATED SEARCH BREAK")
   ? searchBreakSafariSource.replace(/\/\/ BEGIN GENERATED SEARCH BREAK[\s\S]*?\/\/ END GENERATED SEARCH BREAK/u, searchBreakSection)
@@ -183,13 +190,7 @@ async function makeExtensionScriptsClassic(): Promise<void> {
         (await readFile(join(runtimeRoot, "src/explicitComicPolicy.js"), "utf8")).replace(/^export /gmu, ""));
       // Inline the same pure matcher used by the server into the classic
       // document-start script; no runtime import or server round-trip needed.
-      const mediaContext = (await readFile(join(runtimeRoot, "src/explicitMediaContext.js"), "utf8")).replace(/^export /gmu, "");
-      const searchQueryContext = (await readFile(join(runtimeRoot, "src/searchQueryContext.js"), "utf8")).replace(/^export /gmu, "");
-      const matcher = (await readFile(join(runtimeRoot, "src/contextualExplicitSearch.js"), "utf8"))
-        .replace(/^import .*explicitMediaContext\.js["'];?\s*$/mu, mediaContext)
-        .replace(/^import .*searchQueryContext\.js["'];?\s*$/mu, searchQueryContext)
-        .replace(/^export /gmu, "");
-      source = source.replace(/^import .*contextualExplicitSearch\.js["'];?\s*$/mu, matcher);
+      source = source.replace(/^import .*contextualExplicitSearch\.js["'];?\s*$/mu, () => sharedSearchContext);
       source = source.replace(/^import .*searchQueryContext\.js["'];?\s*$/mu, "");
       source = source.replace(/^import .*explicitMediaContext\.js["'];?\s*$/mu, "");
       const safeSearchContext = (await readFile(join(runtimeRoot, "src/safeSearchContext.js"), "utf8"))
@@ -221,7 +222,6 @@ async function makeExtensionScriptsClassic(): Promise<void> {
 await cp(join(projectRoot, "ios/VigilSocial/VigilYouTubeInteractionExtension/Resources/reddit-child-lock.js"), join(runtimeRoot, "extension/reddit-child-lock.js"));
 
 const mediaGuardPath = join(projectRoot, "ios/VigilSocial/VigilYouTubeInteractionExtension/Resources/media-child-lock.js");
-const mediaContext = (await readFile(join(runtimeRoot, "src/explicitMediaContext.js"), "utf8")).replace(/^export /gmu, "");
 await writeFile(mediaGuardPath, (await readFile(mediaGuardPath, "utf8")).replace(
   /\/\/ BEGIN GENERATED SEARCH RESULT HELPERS[\s\S]*?\/\/ END GENERATED SEARCH RESULT HELPERS/u,
   () => `// BEGIN GENERATED SEARCH RESULT HELPERS\n/* eslint-disable no-unused-vars -- Shared search helpers include the destination resolver used by the search guard. */\n${searchResultHelpers}/* eslint-enable no-unused-vars */\n// END GENERATED SEARCH RESULT HELPERS`
@@ -230,7 +230,7 @@ await writeFile(mediaGuardPath, (await readFile(mediaGuardPath, "utf8")).replace
   `// BEGIN GENERATED CONTEXTUAL PLATFORMS\n  const contextualHosts = ${JSON.stringify(CONTEXTUAL_SEARCH_PLATFORMS)};\n  const currentHost = location.hostname.toLowerCase().replace(/\\.$/u, '');\n  const isContextualPlatform = contextualHosts.some(domain => currentHost === domain || currentHost.endsWith('.' + domain));\n// END GENERATED CONTEXTUAL PLATFORMS`
 ).replace(
   /\/\/ BEGIN GENERATED EXPLICIT MEDIA CONTEXT[\s\S]*?\/\/ END GENERATED EXPLICIT MEDIA CONTEXT/u,
-  () => `// BEGIN GENERATED EXPLICIT MEDIA CONTEXT\n/* eslint-disable no-unused-vars -- Shared matchers include helpers unused by this entry point. */\n${mediaContext}/* eslint-enable no-unused-vars */\n// END GENERATED EXPLICIT MEDIA CONTEXT`
+  () => `// BEGIN GENERATED EXPLICIT MEDIA CONTEXT\n/* eslint-disable no-unused-vars -- Shared matchers include helpers unused by this entry point. */\n${sharedSearchContext}/* eslint-enable no-unused-vars */\n// END GENERATED EXPLICIT MEDIA CONTEXT`
 ));
 await cp(mediaGuardPath, join(runtimeRoot, "extension/media-child-lock.js"));
 // A normal build must refresh Safari's generated guards too, so the two

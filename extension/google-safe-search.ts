@@ -1,5 +1,5 @@
 import { checkSearchBreakBeforeNavigation } from "./search-break.js";
-import { containsContextualExplicitSearch, containsExplicitXxxSearchText, containsExplicitMediaLabel, matchContextualExplicitSearchUrl, isMediaDiscoverySearchUrl, MEDIA_DISCOVERY_NAMES } from "../src/contextualExplicitSearch.js";
+import { containsContextualExplicitSearch, containsExplicitXxxSearchText, containsExplicitMediaLabel, matchContextualExplicitSearchUrl, isMediaDiscoverySearchUrl, MEDIA_DISCOVERY_NAMES, observeFmhyHosts } from "../src/contextualExplicitSearch.js";
 import { hasSafeSearchContributor, hasOrdinarySafeSearchContext, isSafeSearchLimitedNotice, isSafeSearchLockedNotice, safeSearchSubject, matchesSafeSearchSubject, sharedFileDestination, isExplicitLinkCollection, isSharedFileSearchDestination, hasSharedFileSearchResultText } from "../src/safeSearchContext.js";
 import { searchQueries, looksLikeSearchRoute, decodeSearchQueryValue, isProtectedSearchParameter } from "../src/searchQueryContext.js";
 import { containsExplicitSearchKeyword, normalizeExplicitMediaText } from "../src/explicitMediaContext.js";
@@ -843,3 +843,7 @@ globalThis.setInterval?.(checkForSearchUrlChange, 250);
 enforceGoogleSafeSearchForCurrentNavigation();
 installDynamicSearchGuard();
 installSafeSearchContextGuard();
+observeFmhyHosts(() => {
+  enforceGoogleSafeSearchForCurrentNavigation();
+  if (typeof document !== "undefined") scanSafeSearchContext();
+});
