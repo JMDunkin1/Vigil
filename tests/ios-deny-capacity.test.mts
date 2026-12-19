@@ -50,6 +50,13 @@ for (const profileId of [NORMAL_PROFILE_ID, SOFT_BLOCK_PROFILE_ID, BRICK_MODE_PR
   });
   assert.deepEqual([...new Set(delivered)].sort(), [...new Set(combined)].sort(),
     `${profileId}: primary and supplemental coverage must actually reach the supervised profile`);
+  for (const scheme of ["http", "https"]) {
+    for (const host of ["reddit.com", "old.reddit.com", "new.reddit.com", "m.reddit.com", "np.reddit.com", "sh.reddit.com", "i.reddit.com"]) {
+      for (const path of ["search", "search.json", "api/over18", "over18", "r/popular", "r/randnsfw", "r/nsfw", "gallery"]) {
+        assert.ok(delivered.includes(`${scheme}://${host}/${path}/`), `${profileId}: missing in-app deny ${host}/${path}`);
+      }
+    }
+  }
   assert.equal(new Set(filters.map(filter => filter.PayloadUUID)).size, filters.length,
     "additive BuiltIn filters require distinct payload identities");
   if (profileId === SOFT_BLOCK_PROFILE_ID) {

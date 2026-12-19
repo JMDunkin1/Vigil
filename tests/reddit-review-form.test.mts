@@ -9,8 +9,10 @@ class Element {
   textContent = "";
   matches() { return false; }
   closest() { return null; }
-  getAttribute() { return null; }
-  setAttribute() { /* DOM fixture has no matching controls. */ }
+  attributes = new Map<string, string>();
+  getAttribute(name: string) { return this.attributes.get(name) ?? null; }
+  setAttribute(name: string, value: string) { this.attributes.set(name, value); }
+  removeAttribute(name: string) { this.attributes.delete(name); }
   append() { /* DOM fixture has no matching controls. */ }
   remove() { this.isConnected = false; }
   querySelectorAll() { return []; }
@@ -25,7 +27,7 @@ class Document extends Element {
   documentElement = new Element();
   createElement() { return new Element(); }
 }
-async function attempt({ ok = true, action = post, method = "get", changed = false, disconnected = false } = {}) {
+async function attempt({ ok = true, action = post, method = "get", changed = false, disconnected = false, left = false } = {}) {
   const listeners = new Map<string, Array<(event: unknown) => void>>();
   let resolveCheck: (result: { ok: boolean }) => void = () => {};
   const window = { top: null as unknown }; window.top = window;
@@ -52,12 +54,20 @@ async function attempt({ ok = true, action = post, method = "get", changed = fal
   assert.equal(form.submissions, 0);
   if (changed) form.action = "https://www.reddit.com/";
   if (disconnected) form.isConnected = false;
+  const readerVisible = () => document.documentElement.getAttribute("data-vigil-review-reader") === "";
+  const leave = () => { for (const handler of listeners.get("pagehide") || []) handler({}); };
+  assert.equal(readerVisible(), false);
+  if (left) leave();
   resolveCheck({ ok });
   await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(readerVisible(), ok && !left);
+  leave();
+  assert.equal(readerVisible(), false);
   return form.submissions;
 }
 assert.equal(await attempt(), 1, "an authorized thread resumes its own automatic GET document check");
 assert.equal(await attempt({ ok: false }), 0, "a direct or denied thread never resumes a form");
+assert.equal(await attempt({ left: true }), 0, "a late grant cannot reveal or resubmit a departed document");
 assert.equal(await attempt({ action: "https://www.reddit.com/" }), 0, "homepage forms cannot navigate after authorization");
 assert.equal(await attempt({ action: post.replace("abc123", "def456") }), 0, "authorization cannot resume a different thread");
 assert.equal(await attempt({ method: "post" }), 0, "social actions remain blocked");

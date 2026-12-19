@@ -66,6 +66,22 @@ const IOS_EXPLICIT_SEARCH_TERM_KEYS = new Set(DEFAULT_EXPLICIT_SEARCH_TERMS.map(
 const IOS_COMPANION_ONLY_EXPLICIT_SEARCH_TERM_KEYS = new Set([
   "prno", "p0rn", ...ADDITIONAL_EXPLICIT_SEARCH_TERMS, ...MULTILINGUAL_ADULT_PRODUCT_TERMS
 ]);
+// An app-owned web view may have neither Safari extension. Only export
+// bounded routes here: BuiltIn cannot distinguish a search-approved thread
+// from the same link in another app, or a community from its child posts.
+// Keep post permalinks, sign-in and Vigil Social's inbox available.
+const IOS_REDDIT_RESTRICTED_PATHS = [
+  "over18", "api/over18", "search", "search.json", "subreddits", "explore",
+  "popular", "all", "best", "hot", "new", "top", "controversial", "rising",
+  "trending", "topics", "videos", "watch", "gallery", "r/all", "r/popular",
+  "r/random", "r/randnsfw",
+  ...DEFAULT_EXPLICIT_URL_PATTERNS.filter(pattern => pattern.startsWith("reddit.com/r/"))
+    .map(pattern => pattern.slice("reddit.com/".length))
+];
+const IOS_IN_APP_BROWSER_DENIES = [
+  "reddit.com", "old.reddit.com", "new.reddit.com", "m.reddit.com",
+  "np.reddit.com", "sh.reddit.com", "i.reddit.com"
+].flatMap(host => IOS_REDDIT_RESTRICTED_PATHS.flatMap(path => urlsFromInput(`${host}/${path}/`)));
 const IOS_PRIORITY_BLOCKED_SITE_KEYS = new Set([
   ...DEFAULT_FILTER_BYPASS_BLOCKED_SITES,
   ...DEFAULT_PRIORITY_ADULT_BLOCKED_SITES
@@ -631,7 +647,8 @@ export function iosPolicyTargets(state: VigilState, now = new Date()): IosPolicy
       // Whole-service limits consume primary slots. Carry every curated deny
       // displaced by that growth in the existing supplemental BuiltIn payload,
       // preserving both priority coverage and the primary adult reserve.
-      ...priorityDeniedUrls.filter((url) => !deniedUrls.includes(url))
+      ...priorityDeniedUrls.filter((url) => !deniedUrls.includes(url)),
+      ...IOS_IN_APP_BROWSER_DENIES.filter(url => !deniedUrls.includes(url))
     ]) : [];
 
   return {

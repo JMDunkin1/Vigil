@@ -93,6 +93,7 @@ addEventListener("auxclick", reviewSearchClick, true);
 if (redditReviewHost(location.href)) {
   const initialPost = redditReviewPostId(location.href);
   let authorized = false;
+  let revoked = false;
   let pendingForm: HTMLFormElement | null = null;
   let lastURL = location.href;
   const pendingStyle = document.createElement("style");
@@ -103,24 +104,40 @@ if (redditReviewHost(location.href)) {
   concealPending();
   const rootObserver = new MutationObserver(concealPending);
   rootObserver.observe(document, { childList: true, subtree: true });
-  const block = () => { authorized = false; concealPending(); reviewBlocked(); };
+  const revoke = () => {
+    revoked = true;
+    authorized = false;
+    document.documentElement?.removeAttribute("data-vigil-review-reader");
+    concealPending();
+  };
+  const block = () => { revoke(); reviewBlocked(); };
   const timer = setTimeout(block, 5000);
+  addEventListener("pagehide", () => { clearTimeout(timer); revoke(); });
   if (window !== window.top || !initialPost) block();
   else checkPermission();
   function checkPermission(): void {
+    if (revoked) return;
     void reviewApi.runtime.sendMessage({ type: "VIGIL_REDDIT_REVIEW", action: "check", sourceUrl: location.href }).then(result => {
-    if (result?.retry && !result.ok) { setTimeout(checkPermission, 50); return; }
-    clearTimeout(timer);
-    if (!initialPost || !result?.ok || redditReviewPostId(location.href) !== initialPost) { block(); return; }
-    authorized = true;
-    rootObserver.disconnect();
-    installReviewReader(initialPost);
-    pendingStyle.remove();
-    // Reddit's automatic document check may submit before the tab grant check
-    // resolves. Replay only a GET to this exact post after authorization.
-    const form = pendingForm;
-    pendingForm = null;
-    if (form?.isConnected && form.method.toLowerCase() === "get" && redditReviewPostId(form.action) === initialPost) form.requestSubmit();
+      if (revoked) return;
+      if (result?.retry && !result.ok) { setTimeout(checkPermission, 50); return; }
+      clearTimeout(timer);
+      if (!initialPost || !result?.ok || redditReviewPostId(location.href) !== initialPost) { block(); return; }
+      rootObserver.disconnect();
+      installReviewReader(initialPost, () => {
+        // Safari's declarative content blocker can run without this script.
+        // This is a display signal only. Never read it to authorize navigation.
+        if (!revoked && document.documentElement?.getAttribute("data-vigil-review-reader") !== ""
+          && redditReviewPostId(location.href) === initialPost) {
+          document.documentElement?.setAttribute("data-vigil-review-reader", "");
+        }
+      });
+      authorized = true;
+      pendingStyle.remove();
+      // Reddit's automatic document check may submit before the tab grant check
+      // resolves. Replay only a GET to this exact post after authorization.
+      const form = pendingForm;
+      pendingForm = null;
+      if (form?.isConnected && form.method.toLowerCase() === "get" && redditReviewPostId(form.action) === initialPost) form.requestSubmit();
     }, block);
   }
 
@@ -155,7 +172,7 @@ if (redditReviewHost(location.href)) {
   addEventListener("pageshow", event => { if (event.persisted) { concealPending(); location.reload(); } });
 }
 
-function installReviewReader(post: string): void {
+function installReviewReader(post: string, readerReady: () => void): void {
   const hidden = "[data-vigil-review-hidden], header, nav, aside, footer, [role='navigation'], [role='search'], #header, #sr-header-area, .side, .footer-parent, reddit-search-large, reddit-search-small, shreddit-composer, shreddit-recommendation-feed, shreddit-related-posts, [slot='right-sidebar'], [slot='left-sidebar'], #right-sidebar-container, #left-sidebar-container, textarea, [contenteditable='true'], input[type='search'], .arrow, .reply-button, .commentarea > form";
   const roots = new Map<Document | ShadowRoot, MutationObserver>();
   const styles = new WeakMap<Document | ShadowRoot, HTMLStyleElement>();
@@ -248,6 +265,7 @@ function installReviewReader(post: string): void {
         if (reviewSocialControl(button)) hide(button);
       }
     }
+    readerReady();
   };
   const schedule = () => { if (!queued) { queued = true; queueMicrotask(scan); } };
   const observe = (root: Document | ShadowRoot) => {

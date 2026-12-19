@@ -1,5 +1,37 @@
 [
   {
+    "trigger": { "url-filter": "^https?://([^/]+\\.)?reddit\\.com\\.?(:[0-9]+)?/" },
+    "action": { "type": "css-display-none", "selector": ":root:not([data-vigil-review-reader])" }
+  },
+  {
+    "trigger": {
+      "url-filter": "^https?://([^/]+\\.)?redd\\.it\\.?(:[0-9]+)?/",
+      "resource-type": ["document"]
+    },
+    "action": { "type": "block" }
+  },
+  {
+    "trigger": {
+      "url-filter": "^https?://([^/]+\\.)?redditmedia\\.com\\.?(:[0-9]+)?/",
+      "resource-type": ["document"]
+    },
+    "action": { "type": "block" }
+  },
+  {
+    "trigger": { "url-filter": "^https?://([^/]+\\.)?x\\.com\\.?(:[0-9]+)?/" },
+    "action": {
+      "type": "css-display-none",
+      "selector": "article:has([data-testid*='sensitiveMedia' i], [data-testid*='sensitive_media' i], [aria-label*='sensitive content' i], [aria-label*='sensitive media' i])"
+    }
+  },
+  {
+    "trigger": { "url-filter": "^https?://([^/]+\\.)?twitter\\.com\\.?(:[0-9]+)?/" },
+    "action": {
+      "type": "css-display-none",
+      "selector": "article:has([data-testid*='sensitiveMedia' i], [data-testid*='sensitive_media' i], [aria-label*='sensitive content' i], [aria-label*='sensitive media' i])"
+    }
+  },
+  {
     "trigger": {
       "url-filter": "youtube\\.com/shorts$",
       "resource-type": ["document"]

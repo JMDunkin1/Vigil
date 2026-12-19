@@ -47,6 +47,27 @@ If source edits land while an update is building or verifying, it retries the
 verified transaction with the incremental cache, up to three attempts. Changes
 detected before installation stop that attempt before it touches the phone.
 
+### In-app browser coverage
+
+Keep **Vigil YouTube Shorts Filter** enabled alongside **Vigil Focused Web
+Controls**. The first extension also hides Reddit by default in browsers that
+load Safari content blockers, including Safari View Controller. The second
+reveals the selected post in Safari after checking the external search click.
+The display rule alone does not prevent data downloads or audio playback.
+
+The supervised web filter independently denies known Reddit search, discovery,
+and mature-content routes across supported web views. This also limits those
+routes in Vigil Social. An app that supplies its own web view may show individual
+posts without Vigil's reader. The profile cannot inspect posts, distinguish
+the referring app, or catch every change within an already loaded page.
+
+After updating, check a benign Reddit link from a Kalshi market without
+placing a trade. The in-app view should hide the discussion. If a post appears,
+record the app, iOS version and page type as an uncovered browser. In Safari,
+confirm an ordinary post opens from a supported search result and navigating
+to another post stays restricted. A signed policy audit alone cannot verify
+which browser an app uses.
+
 If Apple needs app verification, the command waits up to three minutes while you
 open **Settings → General → VPN & Device Management → your developer → Verify
 App**. If verification fails on Wi-Fi, try cellular. The command continues

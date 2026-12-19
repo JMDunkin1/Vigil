@@ -23,6 +23,15 @@ state.settings.adultBlocklistEnabled = false;
 state.deviceControls.ios.enabled = true;
 const phone = iosPolicyTargets(state, now);
 const phoneDenies = [...phone.deniedUrls, ...phone.supplementalDeniedUrls];
+for (const url of [
+  "https://www.reddit.com/search?q=gardening", "https://old.reddit.com/search.json?sort=new",
+  "http://m.reddit.com/api/over18", "https://sh.reddit.com/r/all/new/", "https://reddit.com/explore/"
+]) assert.ok(phoneDenies.some(pattern => appleLiteralMatch(url, pattern)), url);
+for (const url of [
+  "https://www.reddit.com/r/gardening/comments/abc123/kettle/", "https://old.reddit.com/comments/abc123/",
+  "https://www.reddit.com/message/inbox/", "https://www.reddit.com/login/", "https://reddit.com/r/allergies/",
+  "https://kalshi.com/markets/reddit", "https://chatgpt.com/", "https://example.org/search?q=reddit"
+]) assert.equal(phoneDenies.some(pattern => appleLiteralMatch(url, pattern)), false, url);
 const macDenies = safariFilterDenyUrls(state, now);
 for (const list of [phoneDenies, macDenies]) {
   for (const domain of [...DEFAULT_EXPLICIT_BLOCKED_SITES, ...DEFAULT_PRIORITY_ADULT_BLOCKED_SITES, ...DEFAULT_FILTER_BYPASS_BLOCKED_SITES]) {

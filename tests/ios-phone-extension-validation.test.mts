@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -42,16 +43,27 @@ for (const [label, mutate] of mutations) {
 }
 
 if (process.platform === "darwin") {
+  execFileSync("xcrun", ["swift", "tests/fixtures/ios-in-app-browser.swift"], {
+    cwd: root, timeout: 60_000, stdio: "inherit"
+  });
   const fixture = await mkdtemp(join(tmpdir(), "vigil-phone-extension-validation-"));
   try {
     const app = join(fixture, "VigilSocial.app");
     const extension = join(app, "PlugIns/VigilYouTubeInteractionExtension.appex");
+    const blocker = join(app, "PlugIns/VigilYouTubeShortsBlocker.appex/blockerList.json");
+    const rules = await readFile(join(root, "ios/VigilSocial/VigilYouTubeShortsBlocker/blockerList.json"));
+    await mkdir(join(app, "PlugIns/VigilYouTubeShortsBlocker.appex"), { recursive: true });
+    await writeFile(blocker, rules);
     await mkdir(extension, { recursive: true });
     await cp(resources, extension, { recursive: true });
     await writeFile(join(extension, "Info.plist"), '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>tech.caseline.vigil.instagram.youtube-controls</string></dict></plist>');
     const { youtubeLocalEngine } = await import(pathToFileURL(join(root, "dist/runtime/scripts/youtube-build-connection.mjs")).href);
     await writeFile(join(extension, "youtube-connection.json"), JSON.stringify({ mode: "local", engine: await youtubeLocalEngine() }));
     const receipt = await verifyBundledYouTubeInteractionExtension(app, "tech.caseline.vigil.instagram");
+    assert.equal(receipt.contentBlockerSha256, createHash("sha256").update(rules).digest("hex"));
+    await writeFile(blocker, "[]");
+    await assert.rejects(() => verifyBundledYouTubeInteractionExtension(app, "tech.caseline.vigil.instagram"), /Stale or substituted Safari content blocker/u);
+    await writeFile(blocker, rules);
     const reviewAssets = ["reddit-review-background.js", "reddit-review-guard.js", "reddit-review-blocked.html"];
     for (const name of reviewAssets) {
       const bytes = await readFile(join(extension, name));

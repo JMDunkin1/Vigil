@@ -66,6 +66,8 @@ const OBSOLETE_YOUTUBE_WEB_CLIP_PROFILE_PROBLEM = "The obsolete Vigil YouTube We
 const PHONE_SOURCE_FILES = [
   "requirements-ios-tools.txt",
   "extension/google-safe-search.ts",
+  "extension/reddit-review-guard.ts",
+  "src/redditReview.ts",
   "src/contextualExplicitSearch.ts",
   "src/fmhyDirectory.ts",
   "src/fmhyHosts.json",
@@ -1886,6 +1888,10 @@ async function verifyBundledYouTubeParityScript(appPath) {
 }
 
 export async function verifyBundledYouTubeInteractionExtension(appPath, parentBundleIdentifier) {
+  const blockerBytes = await readFile(join(appPath, "PlugIns/VigilYouTubeShortsBlocker.appex/blockerList.json"));
+  if (!blockerBytes.equals(await readFile(join(ROOT, "ios/VigilSocial/VigilYouTubeShortsBlocker/blockerList.json")))) {
+    throw new Error("Stale or substituted Safari content blocker for in-app browsing.");
+  }
   const extensionPath = join(appPath, "PlugIns", YOUTUBE_INTERACTION_EXTENSION.productName);
   await verifyYouTubeLimitsResources(extensionPath, true);
   const infoPath = join(extensionPath, "Info.plist");
@@ -1965,7 +1971,8 @@ export async function verifyBundledYouTubeInteractionExtension(appPath, parentBu
   }
   return {
     bundleIdentifier: expectedIdentifier,
-    sha256: sha256(Buffer.concat([manifestBytes, scriptBytes, playerResponseBytes, redditBytes, mediaBytes, searchBytes, ...blockedPageBytes, ...redditReviewBytes])),
+    sha256: sha256(Buffer.concat([manifestBytes, scriptBytes, playerResponseBytes, redditBytes, mediaBytes, searchBytes, ...blockedPageBytes, ...redditReviewBytes, blockerBytes])),
+    contentBlockerSha256: sha256(blockerBytes),
     redditReviewResources,
     manifestVersion: manifest.manifest_version,
     hostPermissions: [...manifest.host_permissions],
