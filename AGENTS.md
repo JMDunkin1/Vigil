@@ -11,6 +11,12 @@ Help develop and update Vigil without weakening its restrictions. Never terminat
 - Paired CoreDevice connections may be wired or wireless. Require USB when a changed non-removable policy needs the supervisor-keybag installer.
 - Keep the supported phone path free: Xcode Personal Team signing and local supervision, without required paid memberships, production-only entitlements, or paid hosting. Never fabricate endpoints or entitlements or bypass signing rules. Preserve and verify the non-removable supervised profile, BuiltIn web filtering, priority deny rules, restrictions payload, and compatible companions.
 
+## Reproducing Vigil Social bugs
+
+Use `npm run ios:sim` to resume **Vigil Social Personal** in Xcode Device Hub. This dedicated simulator can contain real signed-in accounts. Never erase it, uninstall the app, copy credentials, or use it for destructive fixtures. Use `npm run ios:sim -- update` to rebuild in place and check both Safari extensions. Simulator results cannot certify phone supervision, policy, or hardware behavior.
+
+For a requested visual reproduction, use Device Hub to interact with the relevant screen. See [the simulator guide](UPDATING.md#debugging-vigil-social-without-a-cable) for direct service launches, live preview, and timed recording. Keep capture off during login and verification, avoid unrelated private content, and use the physical phone for capture only when requested.
+
 ## No-erase iPhone supervision
 
 1. Deep-validate the existing checkpoint and Home Screen records. While unlocked, save trusted pairing with an `EscrowBag`; retain the persistent Vigil supervisor keybag.

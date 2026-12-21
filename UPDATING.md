@@ -99,3 +99,57 @@ full verification completed in 44.6 seconds; an already-current check completed
 in 6.9 seconds. Warm build/signing alone took 3.9 seconds when no Swift changes
 needed recompilation. Cold caches, source edits, network access and Apple's
 verification can add time. All measurements used the normal protected update.
+
+## Debugging Vigil Social without a cable
+
+Open **Vigil Social Personal** in Xcode Device Hub with `npm run ios:sim`.
+If Device Hub was already open on a different device, select **Vigil Social
+Personal** in its sidebar. You can ask an agent to reproduce a bug there
+by naming the service, the steps you took and what you expected.
+
+Sign in yourself inside Vigil with capture stopped. These are real accounts.
+Opening a conversation can mark it read, and posts and messages go to real
+people. Each service decides when to require another login. The simulator
+has its own app data. It does not import your phone's cookies or settings.
+
+| Task | Command |
+| --- | --- |
+| Resume a service | `npm run ios:sim -- instagram` (or another service name) |
+| Go straight to Instagram's sign-in form if the signed-out feed stalls | `npm run ios:sim -- instagram-login` |
+| Return to the app picker | `npm run ios:sim -- home` |
+| Rebuild the current checkout in place and recheck Safari | `npm run ios:sim -- update` |
+| Check both Safari extensions and reload the filter | `npm run ios:sim -- health` |
+| Save a PNG of the current display | `npm run ios:sim -- shot` |
+| Preview for 60 seconds | `npm run ios:sim -- watch 60` |
+| Record a 20-second H.264 clip | `npm run ios:sim -- record 20` |
+| Check paired phone connectivity without taking a picture | `npm run ios:sim -- status --phone` |
+
+Preview and recording default to 30 seconds and accept 1–300 seconds.
+Preview replaces one JPEG up to twice a second. Read the printed path while
+the command runs. The preview directory is removed on completion or Ctrl+C.
+Use a recording for brief flashes and gesture timing. Captures include the
+whole selected device display, including notifications. PNGs and MP4s stay
+in the printed private directory under `~/Library/Caches/Vigil/social-simulator`
+until deleted or purged. The commands do not upload anything. Sharing a
+recording with a model for review can upload it.
+
+For a phone-only issue, append `--phone` to `shot` or `record 20` to capture
+the paired iPhone over Wi-Fi or USB with its screen on. Only one paired
+physical iPhone may be present. Capture never changes the phone installation.
+Use the verified phone updater for actual deployment and policy checks.
+
+### Setting up on a new Mac
+
+Use Xcode 27.3 with the iOS 27.3 Simulator runtime installed. Run
+`npm run ios:sim -- setup` once. This creates an iPhone 17 simulator if
+missing and builds the combined app. On a fresh simulator the health check
+can report disabled extensions. In the simulated Settings → Apps → Safari →
+Extensions, enable Vigil and Vigil Focused Web Controls, then run the health
+check again. Website permissions are separate from extension health.
+
+On the tested iOS 27.0 and 27.3 simulator runtimes, SafariServices could
+not locate Apple's content-blocker loader. The installer stages a local
+simulator-only copy of the app with the matching runtime's loader, signs
+that copy for Simulator, verifies the installed helper against the original,
+and checks the app's signature. Vigil still asks Safari to verify and reload
+the filter. The helper stays out of the repository and phone builds.
