@@ -37,6 +37,8 @@ export function policyFreshnessProblems(options?: {
 }): string[];
 export function preservedPolicyReceipt(receipt: unknown): { policyFingerprint: string; policyArtifactHash: string };
 export function receiptPhoneEdition(receipt: unknown): "personal" | "enhanced";
+export function policyInstallConfirmed(previous: unknown, current: unknown, fingerprint: string): boolean;
+export function wirelessProfileTransport(fingerprint: string, list: (transport: string) => Promise<unknown>): Promise<string>;
 export function removalPasswordFromProfile(profile: unknown): string;
 export interface SafariExtensionUpdateContract {
   bundleIdentifier: string;

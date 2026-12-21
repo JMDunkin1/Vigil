@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, readdir, rm, mkdir, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { FRESH_SIGNING_WINDOW_MS, RENEWAL_WINDOW_MS, findPhoneRenewalSource, freshSigningBuild, phoneRenewalSourcePath, renewalDecision, renewalLaunchAgent, runPhoneRenewal, signingProfilesNeedingRefresh, verifiedLauncherState, withPhoneUpdateLock } from "../scripts/ios-phone-renewal.mjs";
+import { FRESH_SIGNING_WINDOW_MS, RENEWAL_WINDOW_MS, findPhoneRenewalSource, freshSigningBuild, needsNativeTunnel, phoneRenewalSourcePath, renewalDecision, renewalFailureStatus, renewalLaunchAgent, runPhoneRenewal, savePhoneRenewalSource, signingProfilesNeedingRefresh, verifiedLauncherState, withPhoneUpdateLock } from "../scripts/ios-phone-renewal.mjs";
 
 const now = Date.parse("2026-10-09T21:05:43.465Z");
 const old = { name: "Vigil", expiresAt: "2026-10-12T21:40:57.000Z" };
@@ -62,6 +62,16 @@ assert.equal(updates, 1);
 assert.equal((await runPhoneRenewal({ receipt, fingerprint: "verified-source", now: expires, update: async () => { throw new Error("Phone unavailable"); } })).status, "needs-connection");
 
 const root = await mkdtemp(join(tmpdir(), "vigil-phone-renewal-test-"));
+assert.equal(renewalFailureStatus("error: Build input file cannot be found: 'build/icon.png'\nError: xcodebuild exited with code 65"), "missing-input");
+assert.equal(renewalFailureStatus("error: No Accounts: Add a new account in Accounts settings."), "signing-account");
+assert.equal(renewalFailureStatus("Error: xcodebuild exited with code 65"), "build-failed");
+assert.equal(renewalFailureStatus("The paired iPhone is not reachable over USB"), "needs-connection");
+assert.equal(renewalFailureStatus("The supervised policy changed."), "update-failed");
+const paired = { hardwareProperties: { udid: "phone-1", reality: "physical" }, connectionProperties: { pairingState: "paired", transportType: "localNetwork" } };
+assert.equal(needsNativeTunnel([paired], "phone-1"), true);
+assert.equal(needsNativeTunnel([paired], "phone-2"), false);
+assert.equal(needsNativeTunnel([{ ...paired, connectionProperties: { ...paired.connectionProperties, transportType: "wired" } }], "phone-1"), false);
+assert.equal(needsNativeTunnel([{ ...paired, connectionProperties: { ...paired.connectionProperties, pairingState: "unpaired" } }], "phone-1"), false);
 try {
   const fingerprint = "a".repeat(64);
   const savedReceipt = { ...receipt, release: { sourceFingerprint: fingerprint } };
@@ -75,6 +85,15 @@ try {
     return fingerprint;
   }), snapshot);
   assert.throws(() => phoneRenewalSourcePath(root, "../other", fingerprint), /valid iPhone/);
+  for (const name of ["app", "build", "extension", "ios", "public", "scripts", "src", "tests"]) await mkdir(join(root, name));
+  for (const name of [".npmrc", "package.json", "package-lock.json", "requirements-ios-tools.txt", "tsconfig.json"]) await writeFile(join(root, name), "{}");
+  // Stand in for the phone fingerprinter and require the resource Xcode reads from outside ios/.
+  await writeFile(join(root, "scripts/ios-phone-suite.mjs"), 'import {readFileSync} from "node:fs";console.log(readFileSync("build/icon.png","utf8"))');
+  await writeFile(join(root, "build/icon.png"), fingerprint);
+  await savePhoneRenewalSource(root, "phone-1", fingerprint);
+  assert.equal(await readFile(join(snapshot, "build/icon.png"), "utf8"), fingerprint);
+  await writeFile(join(root, "build/icon.png"), "changed");
+  assert.equal(await findPhoneRenewalSource(root, savedReceipt), snapshot);
   await withPhoneUpdateLock(root, async () => {
     await assert.rejects(withPhoneUpdateLock(root, async () => { throw new Error("Concurrent action ran"); }), /already running/);
   });

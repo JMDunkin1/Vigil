@@ -2,7 +2,7 @@ export const RENEWAL_WINDOW_MS: number;
 export const FRESH_SIGNING_WINDOW_MS: number;
 export interface SigningProfile { name: string; expiresAt: string; uuid?: string; teamIdentifier?: string }
 export interface RenewalResult {
-  status: "unconfigured" | "unverified" | "current" | "sources-changed" | "due" | "renewed" | "needs-connection";
+  status: "unconfigured" | "unverified" | "current" | "sources-changed" | "due" | "renewed" | "needs-connection" | "missing-input" | "signing-account" | "build-failed" | "update-failed";
   expiresAt?: string;
   device?: string;
   detail?: string;
@@ -16,6 +16,8 @@ export function freshSigningBuild<T extends SigningProfile>(options: {
   window?: number;
 }): Promise<T[]>;
 export function renewalDecision(receipt: unknown, fingerprint: string, now?: number): RenewalResult;
+export function renewalFailureStatus(output: string): RenewalResult["status"];
+export function needsNativeTunnel(devices: unknown[], udid: string): boolean;
 export function phoneRenewalSourcePath(root: string, device: string, fingerprint: string): string;
 export function findPhoneRenewalSource(
   root: string,

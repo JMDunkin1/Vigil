@@ -61,7 +61,7 @@ export function renewalDecision(receipt, fingerprint, now = Date.now()) {
 }
 
 const renewalSourceInputs = [
-  "app", "extension", "ios", "public", "scripts", "src", "tests",
+  "app", "build/icon.png", "extension", "ios", "public", "scripts", "src", "tests",
   ".npmrc", "package.json", "package-lock.json", "requirements-ios-tools.txt", "tsconfig.json"
 ];
 
@@ -276,6 +276,61 @@ export async function installPhoneRenewal(device, server, root = ROOT) {
   console.log(`Automatic phone signing renewal: checks every ${RENEWAL_CHECK_MINUTES} minutes, starting ${RENEWAL_LEAD_HOURS} hours before expiry.`);
 }
 
+export function renewalFailureStatus(output) {
+  if (/Build input file cannot be found|Unable to resolve build file/iu.test(output)) return "missing-input";
+  if (/error: No Accounts|Failed to load credentials|Invalid credentials in keychain|session has expired/iu.test(output)) return "signing-account";
+  if (/xcodebuild exited with code|Xcode did not renew|BUILD FAILED/iu.test(output)) return "build-failed";
+  if (/not reachable|not connected|device disconnected|phone unavailable|over USB|device is locked|no paired physical iPhone/iu.test(output)) return "needs-connection";
+  return "update-failed";
+}
+
+// Existing snapshots are immutable. The old installer passed --mobdev2
+// explicitly, but pymobiledevice3 also supports selecting the paired native
+// tunnel via its environment. Only use that compatibility path over Wi-Fi.
+export function needsNativeTunnel(devices, udid) {
+  return devices.some(item => {
+    const hardware = item.properties?.hardware || item.hardwareProperties;
+    const connection = item.properties?.connection || item.connectionProperties;
+    return hardware?.udid === udid && hardware?.reality === "physical"
+      && connection?.pairingState === "paired" && connection.transportType === "localNetwork";
+  });
+}
+
+async function renewFromSource(source, udid, server) {
+  const env = { ...process.env };
+  if (source !== ROOT) {
+    env.VIGIL_PHONE_RENEWAL_CHECKOUT = ROOT;
+    const savedSuite = await readFile(join(source, "scripts", "ios-phone-suite.mjs"), "utf8");
+    if (savedSuite.includes('"--mobdev2"') && !savedSuite.includes('"--native"')) {
+      const { stdout } = await exec("xcrun", ["devicectl", "list", "devices", "--json-output", "-"], { timeout: 30_000, maxBuffer: 16 * 1024 * 1024 });
+      if (needsNativeTunnel(JSON.parse(stdout).result.devices, udid)) env.PYMOBILEDEVICE3_NATIVE = "1";
+    }
+  }
+  return new Promise((done, fail) => {
+    const child = spawn(process.execPath, [join(source, "scripts", "ios-phone-suite.mjs"), "renew", "--edition", "personal", "--app", "instagram", "--device", udid, "--server", server], { cwd: source, env, stdio: ["ignore", "pipe", "pipe"] });
+    // Keep full output in the launch agent log. Store only a category in the
+    // status file, never account identifiers or verbose Xcode diagnostics.
+    const failures = new Set();
+    for (const stream of [child.stdout, child.stderr]) {
+      stream.pipe(stream === child.stdout ? process.stdout : process.stderr, { end: false });
+      let tail = "";
+      stream.setEncoding("utf8");
+      stream.on("data", chunk => {
+        const text = tail + chunk;
+        const status = renewalFailureStatus(text);
+        failures.add(status);
+        tail = text.slice(-128);
+      });
+    }
+    child.once("error", fail);
+    child.once("close", code => {
+      if (code === 0) return done();
+      const status = ["missing-input", "signing-account", "build-failed", "needs-connection"].find(key => failures.has(key));
+      fail(Object.assign(new Error(`Verified phone update exited with ${code}. See phone-renewal.log.`), { status }));
+    });
+  });
+}
+
 export async function runPhoneRenewal({ receipt, fingerprint, now, update }) {
   const decision = renewalDecision(receipt, fingerprint, now);
   if (decision.status !== "due") return decision;
@@ -283,7 +338,7 @@ export async function runPhoneRenewal({ receipt, fingerprint, now, update }) {
     await update(decision.device);
     return { ...decision, status: "renewed" };
   } catch (error) {
-    return { ...decision, status: "needs-connection", detail: error.message };
+    return { ...decision, status: error.status || renewalFailureStatus(error.message), detail: error.message };
   }
 }
 
@@ -296,20 +351,19 @@ async function main(device, server = "http://127.0.0.1:8787") {
   if (renewalDecision(receipt, "").status === "sources-changed") {
     source = await findPhoneRenewalSource(ROOT, receipt);
   }
-  const result = await runPhoneRenewal({ receipt, fingerprint: source ? receipt.release.sourceFingerprint : "", update: (udid) => new Promise((done, fail) => {
-    const env = { ...process.env };
-    if (source !== ROOT) env.VIGIL_PHONE_RENEWAL_CHECKOUT = ROOT;
-    const child = spawn(process.execPath, [join(source, "scripts", "ios-phone-suite.mjs"), "renew", "--edition", "personal", "--app", "instagram", "--device", udid, "--server", server], { cwd: source, env, stdio: "inherit" });
-    child.once("error", fail);
-    child.once("exit", (code) => code === 0 ? done() : fail(new Error(`Verified phone update exited with ${code}. See phone-renewal.log.`)));
-  }) });
+  const result = await runPhoneRenewal({ receipt, fingerprint: source ? receipt.release.sourceFingerprint : "",
+    update: udid => renewFromSource(source, udid, server) });
   const statusPath = join(ROOT, "data", "ios-phone-renewal-status.json");
   const previous = await readFile(statusPath, "utf8").then(JSON.parse, () => ({}));
   const key = `${device}:${result.expiresAt}:${result.status}`;
   if (!["current", "unconfigured", "renewed"].includes(result.status) && previous.notificationKey !== key) {
-    const message = result.status === "sources-changed"
-      ? "Vigil phone signing needs renewal. Sources changed: run npm run agent:update:social with the paired iPhone connected."
-      : "Vigil phone signing needs renewal. Connect the paired iPhone to this Mac, then run npm run agent:update:social. See phone-renewal.log for details.";
+    const message = {
+      "sources-changed": "Vigil needs a verified release. Run npm run agent:update:social with the paired iPhone connected.",
+      "missing-input": "A required phone build file is missing. Check phone-renewal.log and run npm run agent:update:social.",
+      "signing-account": "Xcode couldn’t use the signing account. Unlock the Mac and check Xcode Settings → Accounts. Vigil will retry.",
+      "needs-connection": "Connect the paired iPhone to this Mac and keep it unlocked. Vigil will retry renewal.",
+      "build-failed": "Xcode couldn’t build or sign Vigil. Check phone-renewal.log for the build error."
+    }[result.status] || "Vigil couldn’t verify the phone update. Check phone-renewal.log for details.";
     await exec("/usr/bin/osascript", ["-e", "on run argv\ndisplay notification (item 1 of argv) with title \"Vigil phone renewal\"\nend run", message]);
   }
   const temporary = `${statusPath}.${process.pid}.tmp`;

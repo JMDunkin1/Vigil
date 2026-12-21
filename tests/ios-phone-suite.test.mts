@@ -18,6 +18,8 @@ import {
   parseArguments,
   phoneInspectionLaunchArguments,
   policyFreshnessProblems,
+  policyInstallConfirmed,
+  wirelessProfileTransport,
   preservedPolicyReceipt,
   receiptPhoneEdition,
   removalPasswordFromProfile,
@@ -69,6 +71,31 @@ for (const command of ["update", "renew"]) {
   assert.equal(parseArguments([command]).options.refreshPolicy, true, "ordinary updates must reapply the Safari policy");
 }
 assert.equal(parseArguments(["update", "--refresh-policy"]).options.refreshPolicy, true);
+const policyHash = "a".repeat(64);
+const identifier = "tech.caseline.vigil.ios-lock";
+const original = { identifier, name: "Vigil • " + policyHash.slice(0, 12), removalDisallowed: true, creationDate: "2026-12-19T21:32:54Z" };
+const refreshed = { ...original, creationDate: "2026-12-21T02:20:23Z" };
+assert.equal(policyInstallConfirmed(original, original, policyHash), false, "old matching name cannot prove a refresh");
+assert.equal(policyInstallConfirmed(original, refreshed, policyHash), true);
+assert.equal(policyInstallConfirmed(original, { ...refreshed, removalDisallowed: false }, policyHash), false);
+assert.equal(policyInstallConfirmed(original, refreshed, "b".repeat(64)), false);
+assert.equal(policyInstallConfirmed(original, { ...refreshed, creationDate: undefined }, policyHash), false);
+const active = {
+  Status: "Acknowledged",
+  ProfileManifest: { [identifier]: { IsActive: true } },
+  ProfileMetadata: { [identifier]: { PayloadDisplayName: original.name, PayloadRemovalDisallowed: true } }
+};
+const probes: string[] = [];
+assert.equal(await wirelessProfileTransport(policyHash, async transport => {
+  probes.push(transport);
+  if (transport === "--mobdev2") throw new Error("Device is not connected.");
+  return active;
+}), "--native");
+assert.deepEqual(probes, ["--mobdev2", "--native"]);
+assert.equal(await wirelessProfileTransport(policyHash, async () => active), "--mobdev2");
+await assert.rejects(wirelessProfileTransport("b".repeat(64), async () => active), /same active/);
+await assert.rejects(wirelessProfileTransport(policyHash, async () => ({ ...active, ProfileManifest: {} })), /same active/);
+await assert.rejects(wirelessProfileTransport(policyHash, async () => { throw new Error("offline"); }), /over USB/);
 assert.equal(parseArguments(["update", "--app", "instagram"]).options.app, "instagram");
 assert.equal(parseArguments(["update", "--app=youtube"]).options.app, "youtube");
 assert.equal(parseArguments(["update", "--app=snapchat"]).options.app, "snapchat");
@@ -438,7 +465,7 @@ assert.match(
 );
 assert.match(
   phoneSuiteSource,
-  /installConfigurationProfileWhenUnlocked\(device, preparedPolicy\.lockPath, toolEnvironment\)/u
+  /installConfigurationProfileWhenUnlocked\(device, preparedPolicy\.lockPath, toolEnvironment, wirelessTransport\)[\s\S]*?verifyInstalledPolicy\(device, toolEnvironment, installedLockProfile, policyFingerprint\)/u
 );
 assert.match(
   phoneSuiteSource,

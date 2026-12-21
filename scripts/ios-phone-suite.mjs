@@ -64,6 +64,7 @@ const OBSOLETE_APPS_PROBLEM_PREFIX = "Obsolete phone apps remain installed:";
 const OBSOLETE_LAUNCHER_PROFILE_PROBLEM = "The obsolete Vigil social-launcher profile remains installed; use --replace-legacy to remove its duplicate Home Screen icons.";
 const OBSOLETE_YOUTUBE_WEB_CLIP_PROFILE_PROBLEM = "The obsolete Vigil YouTube Web Clip profile remains installed; use --replace-legacy to remove its duplicate YouTube icon and Safari-opening surface.";
 const PHONE_SOURCE_FILES = [
+  "build/icon.png",
   "requirements-ios-tools.txt",
   "extension/google-safe-search.ts",
   "extension/reddit-review-guard.ts",
@@ -342,7 +343,7 @@ export async function socialAppImplementationFingerprint(appId) {
   if (!SOCIAL_APP_IDS.has(appId)) throw new Error(`Unknown social app: ${appId}`);
   const socialRoot = join(ROOT, "ios", "VigilSocial");
   const files = await filesBelow(socialRoot, (path) => isSocialAppImplementationFile(path, appId));
-  files.push(join(ROOT, "ios", "Shared", "PersonalTeam.entitlements"));
+  files.push(join(ROOT, "ios", "Shared", "PersonalTeam.entitlements"), join(ROOT, "build", "icon.png"));
   if (appId === "youtube" || appId === "instagram") {
     files.push(join(ROOT, "src/youtubeLimits.ts"), join(ROOT, "src/youtubeSharedConnection.ts"), join(ROOT, "scripts/youtube-build-connection.mts"));
   }
@@ -1273,13 +1274,26 @@ async function updatePhoneTransaction(selectedOptions) {
     .find((profile) => profile.identifier === PROFILE_IDENTIFIER);
   const policyIsInstalled = (fingerprint) => profileBeforeUpdate.available && Boolean(installedLockProfile
     && installedLockProfile.removalDisallowed === true && profileName(installedLockProfile).includes(fingerprint.slice(0, 12)));
+  let wirelessTransport;
   const requirePolicyConnection = async (fingerprint) => {
     if (MAINTENANCE_ROOT !== ROOT && !policyIsInstalled(fingerprint)) {
       throw new Error("The live supervised policy differs from the saved renewal release. Run vigil update phone to verify the current policy.");
     }
-    const needsUsb = !policyIsInstalled(fingerprint) || (refreshPolicy && device.connection !== "wireless");
-    if (needsUsb && device.connection !== "wired" && await existingSupervisorKeybagPath()) {
+    const needsUsb = !policyIsInstalled(fingerprint) || previousReceipt?.policyFingerprint !== fingerprint
+      || (refreshPolicy && device.connection !== "wireless");
+    const keybag = await existingSupervisorKeybagPath();
+    if (installedLockProfile?.removalDisallowed && (!keybag || !device.udid)) {
+      throw new Error("Updating the locked Vigil profile requires the paired iPhone and its existing supervisor keybag.");
+    }
+    if (needsUsb && device.connection !== "wired" && keybag) {
       throw new Error("The companion apps can update wirelessly, but this release must also replace the non-removable supervised policy. Connect the paired iPhone over USB for that protected supervisor-keybag transaction, then rerun the same command.");
+    }
+    if (refreshPolicy && device.connection === "wireless" && keybag) {
+      wirelessTransport = await wirelessProfileTransport(fingerprint, async transport => {
+        const { stdout } = await execFileAsync(mobileDeviceTool(), ["profile", "list", transport, "--udid", device.udid],
+          { env: toolEnvironment, timeout: 20_000, maxBuffer: 4 * 1024 * 1024 });
+        return JSON.parse(stdout);
+      });
     }
   };
   await requirePolicyConnection(previewFingerprint);
@@ -1348,7 +1362,8 @@ async function updatePhoneTransaction(selectedOptions) {
   } else {
     phoneProgress("policy-install", "Apply supervised Safari and device settings");
     console.log(`Installing policy ${policyFingerprint.slice(0, 12)}…`);
-    await installConfigurationProfileWhenUnlocked(device, preparedPolicy.lockPath, toolEnvironment);
+    await installConfigurationProfileWhenUnlocked(device, preparedPolicy.lockPath, toolEnvironment, wirelessTransport);
+    await verifyInstalledPolicy(device, toolEnvironment, installedLockProfile, policyFingerprint);
   }
   if (edition === "enhanced") {
     liveUrlFilterAudit = await verifyLiveIosUrlFilter(device.identifier, urlFilter.service, toolEnvironment);
@@ -2151,22 +2166,68 @@ async function verifyLiveIosUrlFilter(deviceIdentifier, service, toolEnvironment
   throw new Error(`The installed iOS URL Filter did not reach an exact running fail-closed state: ${lastDetail}`);
 }
 
-async function installConfigurationProfileWhenUnlocked(device, profilePath, toolEnvironment, timeoutMilliseconds = 5 * 60 * 1000) {
+function mobileDeviceTool() {
+  return process.env.PYMOBILEDEVICE3 || join(process.env.VIGIL_DATA_DIR || join(MAINTENANCE_ROOT, "data"),
+    "ios-tools", "pymobiledevice3-venv", "bin", "pymobiledevice3");
+}
+
+// Probe before replacing the app. Some paired iPhones expose MCInstall only
+// through the CoreDevice tunnel. Never retry a write on a second transport.
+export async function wirelessProfileTransport(fingerprint, list) {
+  for (const transport of ["--mobdev2", "--native"]) {
+    let result;
+    try { result = await list(transport); }
+    catch { continue; }
+    const profile = result?.ProfileMetadata?.[PROFILE_IDENTIFIER];
+    if (result?.Status !== "Acknowledged" || result.ProfileManifest?.[PROFILE_IDENTIFIER]?.IsActive !== true
+      || profile?.PayloadRemovalDisallowed !== true || !/^[a-f0-9]{64}$/u.test(fingerprint)
+      || !profile.PayloadDisplayName?.includes(fingerprint.slice(0, 12))) {
+      throw new Error("The wireless service did not confirm the same active, non-removable supervised policy. Connect the paired iPhone over USB.");
+    }
+    return transport;
+  }
+  throw new Error("The wireless supervisor service is unavailable. Connect the paired iPhone over USB.");
+}
+
+export function policyInstallConfirmed(previous, current, fingerprint) {
+  if (!current || current.identifier !== PROFILE_IDENTIFIER || current.removalDisallowed !== true
+    || !/^[a-f0-9]{64}$/u.test(fingerprint) || !profileName(current).includes(fingerprint.slice(0, 12))) return false;
+  // The same display name can be present before and after a refresh. Require
+  // independent evidence of installation when CoreDevice reports timestamps.
+  return !previous || Date.parse(current.creationDate) > Date.parse(previous.creationDate);
+}
+
+async function verifyInstalledPolicy(device, toolEnvironment, previous, fingerprint) {
+  for (let attempt = 0; attempt < 6; attempt++) {
+    if (attempt) await new Promise(done => setTimeout(done, 1000));
+    const { profiles } = await configurationProfileStatus(device.identifier, toolEnvironment).catch(error => {
+      if (attempt === 5) throw error;
+      return { profiles: [] };
+    });
+    const current = profiles.find(profile => profile.identifier === PROFILE_IDENTIFIER);
+    if (policyInstallConfirmed(previous, current, fingerprint)) {
+      console.log(`Verified locked policy ${fingerprint.slice(0, 12)} installed ${current.creationDate || "on the phone"}.`);
+      return;
+    }
+  }
+  throw new Error("iOS did not confirm a new installation of the locked Vigil profile. The Safari settings refresh is unverified.");
+}
+
+async function installConfigurationProfileWhenUnlocked(device, profilePath, toolEnvironment, wirelessTransport, timeoutMilliseconds = 5 * 60 * 1000) {
   const deadline = Date.now() + timeoutMilliseconds;
   let announcedLocked = false;
   const supervisorKeybagPath = await existingSupervisorKeybagPath();
   // Changed policies have already passed the USB preflight. A paired wireless
   // refresh uses the same supervisor credential and silent-install service.
   const wirelessRefresh = Boolean(supervisorKeybagPath && device.udid && device.connection === "wireless");
-  const mobileDeviceTool = process.env.PYMOBILEDEVICE3 || join(process.env.VIGIL_DATA_DIR || join(MAINTENANCE_ROOT, "data"),
-    "ios-tools", "pymobiledevice3-venv", "bin", "pymobiledevice3");
+  if (wirelessRefresh && !wirelessTransport) throw new Error("Missing wireless policy verification.");
   let useProtectedSupervisorInstall = Boolean(device.udid && supervisorKeybagPath);
   while (Date.now() < deadline) {
     try {
       let command, args;
       if (wirelessRefresh) {
-        command = mobileDeviceTool;
-        args = ["profile", "install", "--mobdev2", "--udid", device.udid, "--keybag", supervisorKeybagPath, profilePath];
+        command = mobileDeviceTool();
+        args = ["profile", "install", wirelessTransport, "--udid", device.udid, "--keybag", supervisorKeybagPath, profilePath];
       } else if (useProtectedSupervisorInstall) {
         command = process.execPath;
         args = [APPLY_USB_PROFILE_SCRIPT, "--profile", profilePath, "--udid", device.udid, "--supervisor-keybag", supervisorKeybagPath];
