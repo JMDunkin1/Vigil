@@ -58,6 +58,7 @@
     "ios:url-filter:prepare": "npm run build && node dist/runtime/scripts/prepare-ios-url-filter.mjs",
     "ios:url-filter:finalize": "npm run build && node dist/runtime/scripts/finalize-ios-url-filter.mjs",
     "ios:social:build": "npm run build && node dist/runtime/scripts/build-ios-social-app.mjs",
+    "ios:sim": "node scripts/ios-social-simulator.mjs",
     "ios:social:test": "npm run build && npm run ios:social:test:runtime",
     "ios:social:test:runtime": "node dist/runtime/scripts/test-ios-social.mjs",
     "ios:youtube:webclip:generate": "npm run build && node dist/runtime/scripts/generate-ios-youtube-webclip.mjs",
