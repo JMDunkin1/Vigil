@@ -20,7 +20,8 @@ const extract = name => {
   return match[1];
 };
 const compatibility = adapter.match(/private static func instagramStableCompatibilityScript\(audioEnabled: Bool\) -> String \{[\s\S]*?return #"""([\s\S]*?)"""#/)[1]
-  .replaceAll('AUDIO_PREFERENCE', 'true');
+  .replaceAll('AUDIO_PREFERENCE', 'true')
+  .replaceAll('ROOT_REGISTRY_FACTORY', extract('rootRegistryFactory'));
 const template = nativeTests.match(/static let instagramChatMediaRoundtripHTML = #"""([\s\S]*?)"""#/)[1];
 const html = template.replaceAll('VIGIL_TEST_VIDEO', `data:video/mp4;base64,${video.toString('base64')}`);
 const scenarios = [true, false].flatMap(audio => [true, false].flatMap(dialog => ['route-first', 'portal-first', 'same-url', 'chat-switch'].map(mode => ({

@@ -199,10 +199,17 @@ function snapshotTimestamp(value: string | null | undefined): number {
 }
 
 export function normalizeUsageDay(day: Partial<UsageDay> = {}): UsageDay {
-  const devices = normalizeDeviceBuckets(day.devices);
+  return buildUsageDay(day, normalizeDeviceBuckets(day.devices));
+}
+
+function buildUsageDay(
+  day: Partial<UsageDay>,
+  devices: Record<string, UsageBucket>,
+  timelines?: DeviceTimelines
+): UsageDay {
   if ((day.deviceTotalsMode === USAGE_TOTALS_MODE || !hasUsageData(day)) && Object.keys(devices).length) {
     return {
-      ...aggregateDeviceBuckets(devices),
+      ...aggregateDeviceBuckets(devices, timelines ?? deviceTimelines(devices, true)),
       devices,
       updatedAt: day.updatedAt || null
     };
@@ -335,10 +342,15 @@ function recordOpenForBucket(bucket: UsageBucket, sample: UsageSample, previousS
 
 export function usageSummary(usage: UsageState, state: VigilState, now = new Date()) {
   const todayKey = dateKey(now);
-  const today = normalizeUsageDay(ensureDay(usage, todayKey));
+  const day = ensureDay(usage, todayKey);
+  const devices = normalizeDeviceBuckets(day.devices);
+  // Reuse one snapshot for all parts of this report. No parsed segments
+  // survive the call or need invalidating when a device syncs.
+  const timelines = deviceTimelines(devices);
+  const today = buildUsageDay(day, devices, timelines);
   const topApps = topEntries(today.apps);
   const topSites = topEntries(today.sites);
-  const distractingSeconds = usageBlockedSeconds(today, state);
+  const distractingSeconds = blockedSecondsForDay(today, state, timelines);
   const totalSeconds = today.totalSeconds || 0;
   const focusScore = totalSeconds ? Math.max(0, Math.round(100 - (distractingSeconds / totalSeconds) * 100)) : 100;
   const protectedSeconds = protectedSecondsToday(state, now);
@@ -357,7 +369,7 @@ export function usageSummary(usage: UsageState, state: VigilState, now = new Dat
     openPressure: usageOpenCount(today),
     savedSeconds: null,
     focusScore,
-    devices: deviceSummaries(today.devices, state),
+    devices: deviceSummaries(devices, state, timelines),
     topApps,
     topSites,
     topAppOpens: topOpenEntries(today.opens.apps),
@@ -391,7 +403,7 @@ function ensureDay(usage: UsageState, key: string): UsageDay {
 function ensureDeviceDay(day: UsageDay, device: DeviceTarget): UsageBucket {
   if (day.deviceTotalsMode !== USAGE_TOTALS_MODE) {
     const legacy = normalizeUsageDay(day);
-    day.devices = Object.keys(day.devices || {}).length ? normalizeDeviceBuckets(day.devices) : {};
+    day.devices = legacy.devices;
     if (!Object.keys(day.devices).length && hasUsageData(legacy)) {
       day.devices.computer = normalizeUsageBucket(legacy);
     }
@@ -479,20 +491,32 @@ function normalizeUsageCounters(bucket: RawUsageBucket = {}): UsageBucket {
   };
 }
 
-function aggregateDeviceBuckets(devices: Record<string, UsageBucket>): UsageBucket {
+interface DeviceTimelines {
+  byDevice: Map<string, TimedUsageSegment[]>;
+  combined: UsageBucket;
+}
+
+function deviceTimelines(devices: Record<string, UsageBucket>, includeSegments = false): DeviceTimelines {
+  const byDevice = new Map<string, TimedUsageSegment[]>();
+  const all: TimedUsageSegment[] = [];
+  for (const [device, bucket] of Object.entries(devices)) {
+    const segments = completeTimedUsageSegments(bucket, normalizeUsageDevice(device));
+    if (!segments.length) continue;
+    byDevice.set(device, segments);
+    all.push(...segments);
+  }
+  return { byDevice, combined: aggregateTimedSegments(all, includeSegments) };
+}
+
+function aggregateDeviceBuckets(devices: Record<string, UsageBucket>, timelines = deviceTimelines(devices)): UsageBucket {
   const buckets = Object.values(devices);
   const aggregate = emptyUsageBucket(
     buckets.every((bucket) => bucket.contextVersion === 1),
     buckets.every((bucket) => bucket.openContextVersion === 1)
   );
 
-  const timedSegments: TimedUsageSegment[] = [];
-
   for (const [device, bucket] of Object.entries(devices)) {
-    const deviceSegments = completeTimedUsageSegments(bucket, normalizeUsageDevice(device));
-    if (deviceSegments.length) {
-      timedSegments.push(...deviceSegments);
-    } else {
+    if (!timelines.byDevice.has(device)) {
       aggregate.totalSeconds = round(aggregate.totalSeconds + Number(bucket.totalSeconds || 0));
       mergeNumberMap(aggregate.apps, bucket.apps);
       mergeNumberMap(aggregate.sites, bucket.sites);
@@ -503,7 +527,7 @@ function aggregateDeviceBuckets(devices: Record<string, UsageBucket>): UsageBuck
     mergeNumberMap(aggregate.opens.sites, bucket.opens?.sites);
   }
 
-  const deduplicated = aggregateTimedSegments(timedSegments);
+  const deduplicated = timelines.combined;
   aggregate.totalSeconds = round(aggregate.totalSeconds + deduplicated.totalSeconds);
   mergeNumberMap(aggregate.apps, deduplicated.apps);
   mergeNumberMap(aggregate.sites, deduplicated.sites);
@@ -516,9 +540,21 @@ function aggregateDeviceBuckets(devices: Record<string, UsageBucket>): UsageBuck
   return aggregate;
 }
 
-function aggregateTimedSegments(segments: TimedUsageSegment[]): UsageBucket {
+function aggregateTimedSegments(segments: TimedUsageSegment[], includeSegments = false): UsageBucket {
   const aggregate = emptyUsageBucket(true);
   if (!segments.length) return aggregate;
+  // Only the persisted/display timeline needs ISO timestamps for each span.
+  if (includeSegments) aggregate.segments = [];
+  const attribute = (winner: TimedUsageSegment, startMs: number, endMs: number) => {
+    incrementTimedUsage(aggregate, winner, (endMs - startMs) / 1000);
+    if (aggregate.segments) appendAttributedSegment(aggregate.segments, winner, startMs, endMs);
+  };
+  // A chronological, non-overlapping stream already has one winner per span.
+  if (segments.every((segment, i) => i === 0 || segment.startMs >= segments[i - 1].endMs)) {
+    for (const segment of segments) attribute(segment, segment.startMs, segment.endMs);
+    return aggregate;
+  }
+
   const events = new Map<number, UsageSegmentEvents>();
   for (const segment of segments) {
     const startEvents = events.get(segment.startMs) || { starts: [], ends: [] };
@@ -535,7 +571,6 @@ function aggregateTimedSegments(segments: TimedUsageSegment[]): UsageBucket {
   const activePhone = new Set<TimedUsageSegment>();
   const activeComputer = new Set<TimedUsageSegment>();
   const activeFor = (segment: TimedUsageSegment) => segment.device === "phone" ? activePhone : activeComputer;
-  const attributed: UsageSegment[] = [];
   for (let index = 0; index < boundaries.length - 1; index += 1) {
     const startMs = boundaries[index];
     const endMs = boundaries[index + 1];
@@ -544,12 +579,8 @@ function aggregateTimedSegments(segments: TimedUsageSegment[]): UsageBucket {
     for (const segment of boundaryEvents?.ends || []) activeFor(segment).delete(segment);
     for (const segment of boundaryEvents?.starts || []) activeFor(segment).add(segment);
     const winner = (activePhone.size ? activePhone : activeComputer).values().next().value;
-    if (!winner) continue;
-    const seconds = (endMs - startMs) / 1000;
-    incrementTimedUsage(aggregate, winner, seconds);
-    appendAttributedSegment(attributed, winner, startMs, endMs);
+    if (winner) attribute(winner, startMs, endMs);
   }
-  aggregate.segments = attributed;
   return aggregate;
 }
 
@@ -943,13 +974,14 @@ function hasUsageData(bucket: Partial<UsageBucket> = {}): boolean {
   );
 }
 
-function deviceSummaries(devices: Record<string, UsageBucket> = {}, state: VigilState) {
-  return Object.fromEntries(Object.entries(devices || {}).map(([device, rawBucket]) => {
-    const timedSegments = completeTimedUsageSegments(rawBucket, normalizeUsageDevice(device));
-    const bucket = timedSegments.length ? aggregateTimedSegments(timedSegments) : rawBucket;
+function deviceSummaries(devices: Record<string, UsageBucket>, state: VigilState, timelines: DeviceTimelines) {
+  return Object.fromEntries(Object.entries(devices).map(([device, rawBucket]) => {
+    const segments = timelines.byDevice.get(device);
+    const bucket = !segments ? rawBucket
+      : timelines.byDevice.size === 1 ? timelines.combined : aggregateTimedSegments(segments);
     return [device, {
       totalSeconds: Math.round(bucket.totalSeconds || 0),
-      distractingSeconds: usageBlockedSeconds(bucket, state),
+      distractingSeconds: blockedSecondsForBucket(bucket, state),
       appOpenCount: sumValues(rawBucket.opens?.apps),
       siteOpenCount: sumValues(rawBucket.opens?.sites),
       topApps: topEntries(bucket.apps),
@@ -977,18 +1009,23 @@ function sumValues(values: Record<string, number> | undefined): number {
 }
 
 export function usageBlockedSeconds(day: UsageBucket, state: VigilState): number {
-  const devices = Object.entries((day as Partial<UsageDay>).devices || {});
-  if (devices.length) {
-    const timedSegments: TimedUsageSegment[] = [];
-    let total = 0;
-    for (const [device, bucket] of devices) {
-      const deviceSegments = completeTimedUsageSegments(bucket, normalizeUsageDevice(device));
-      if (deviceSegments.length) timedSegments.push(...deviceSegments);
-      else total += usageBlockedSeconds(bucket, state);
-    }
-    if (timedSegments.length) total += usageBlockedSeconds(aggregateTimedSegments(timedSegments), state);
-    return Math.round(total);
+  return blockedSecondsForDay(day, state);
+}
+
+function blockedSecondsForDay(day: UsageBucket, state: VigilState, timelines?: DeviceTimelines): number {
+  const devices = (day as Partial<UsageDay>).devices;
+  if (!devices || !Object.keys(devices).length) return blockedSecondsForBucket(day, state);
+  timelines ??= deviceTimelines(devices);
+  // Legacy counters lack overlap information. Cap each separately, and
+  // count the merged timeline only once for all devices with coverage.
+  let total = timelines.byDevice.size ? blockedSecondsForBucket(timelines.combined, state) : 0;
+  for (const [device, bucket] of Object.entries(devices)) {
+    if (!timelines.byDevice.has(device)) total += usageBlockedSeconds(bucket, state);
   }
+  return Math.round(total);
+}
+
+function blockedSecondsForBucket(day: UsageBucket, state: VigilState): number {
   return Math.min(Math.round(day.totalSeconds || 0), rawBlockedSeconds(day, state));
 }
 

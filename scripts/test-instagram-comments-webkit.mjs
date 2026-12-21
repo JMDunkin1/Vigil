@@ -12,7 +12,9 @@ const adapter = await readFile(process.argv[2] ? resolve(process.argv[2]) : join
 const tests = await readFile(join(root, 'ios/VigilSocial/VigilSocialTests/VigilSocialTests.swift'), 'utf8');
 const extract = name => adapter.match(new RegExp(`static let ${name} = #"""([\\s\\S]*?)"""#`))?.[1];
 const guard = extract('instagramSingleReelGuard'), stable = extract('instagramStable');
-const audio = adapter.match(/private static func instagramStableCompatibilityScript[\s\S]*?return #"""([\s\S]*?)"""#/)?.[1].replaceAll('AUDIO_PREFERENCE', 'true');
+const audio = adapter.match(/private static func instagramStableCompatibilityScript[\s\S]*?return #"""([\s\S]*?)"""#/)?.[1]
+  .replaceAll('AUDIO_PREFERENCE', 'true')
+  .replaceAll('ROOT_REGISTRY_FACTORY', extract('rootRegistryFactory'));
 assert.ok(audio);
 const start = extract('instagramStableDocumentStartStyle');
 const html = tests.match(/static let instagramCommentsInteractionHTML = #"""([\s\S]*?)"""#/)?.[1];
@@ -53,6 +55,8 @@ scenarios.push({
     <script>window.presses=0;const speaker=document.getElementById('speaker');
     speaker.onclick=()=>{window.presses++;speaker.setAttribute('aria-label',presses===1?'Mute music':'Unmute music')};</script></body>`,
   steps: [
+    // Navigation can finish before WebKit marks the new page foreground.
+    { condition: "document.visibilityState === 'visible'" },
     { action: "__vigilSetAudioPreference(false);speaker.setAttribute('aria-label','Unmute music')", delay: 180, condition: 'presses===0' },
     { action: '__vigilSetAudioPreference(true)', condition: 'presses===1' },
     { action: "speaker.click();speaker.replaceWith(speaker.cloneNode(true));document.getElementById('speaker').onclick=()=>window.presses++", delay: 200, condition: 'presses===2' }
@@ -61,6 +65,7 @@ scenarios.push({
   name: 'Only the foreground photo soundtrack resumes', path: '/p/Photo123/',
   html: `<body><article><img width="320" height="240"><audio></audio></article></body>`,
   steps: [
+    { condition: "document.visibilityState === 'visible'" },
     { action: `window.resumes=0;const track=document.querySelector('audio');
         Object.defineProperty(track,'paused',{get:()=>false});
         track.pause=()=>{};track.play=()=>{window.resumes++};

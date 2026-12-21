@@ -73,6 +73,7 @@ function fixture({ late = false, nav = true, hidden = false, host = "www.instagr
   });
   vm.runInContext(script!, context);
   return { window, context, requests, loads, modules, location, document, events,
+    get observing() { return Boolean(mutation); },
     get status() { return (window.__vigilInstagramInboxBadgeBootstrap as { status: string } | undefined)?.status; },
     nav(value: boolean) { nav = value; mutation?.(); },
     arrive(index = 0) { loads[index]?.(...Object.values(modules)); },
@@ -127,6 +128,38 @@ test("visible Home refreshes on return; hidden pages and Direct never start or r
   assert.equal(page.requests.length, 4);
   page.event("pagehide");
   assert.equal(page.requests[3]!.cancelled, true);
+});
+
+test("history transitions only observe a visible Home while waiting for a late inbox link", () => {
+  const page = fixture({ path: "/direct/inbox/", nav: false });
+  assert.equal(page.observing, false);
+  page.location.pathname = "/";
+  page.event("__vigilInstagramHistoryChanged");
+  assert.equal(page.observing, true);
+  page.advance(10000);
+  page.nav(false);
+  page.advance(5000);
+  assert.equal(page.observing, false, "unrelated mutations cannot extend the deadline");
+  page.event("pageshow");
+  page.nav(true);
+  assert.equal(page.observing, false);
+  assert.equal(page.requests.length, 1);
+  page.location.pathname = "/direct/inbox/";
+  page.event("popstate");
+  assert.equal(page.requests[0].cancelled, true);
+  page.location.pathname = "/";
+  page.event("__vigilInstagramHistoryChanged");
+  assert.equal(page.requests.length, 2);
+});
+
+test("an inbox link removed mid-request cannot strand a later refresh", () => {
+  const page = fixture();
+  page.nav(false);
+  page.advance(8000);
+  assert.equal(page.requests[0].cancelled, true);
+  page.nav(true);
+  page.event("online");
+  assert.equal(page.requests.length, 2);
 });
 
 test("request failure retries are bounded and a later online event recovers", () => {

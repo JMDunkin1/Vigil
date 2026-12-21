@@ -135,5 +135,9 @@ test("native polling and delivery preserve policy, session isolation, and separa
   const app = readFileSync(join(root, "ios/VigilSocial/VigilSocial/VigilSocialApp.swift"), "utf8");
   assert.match(app, /else \{ SocialNotifications\.shared\.invalidateWebAlerts\(\) \}/u);
   const store = readFileSync(join(root, "ios/VigilSocial/VigilSocial/SocialWebViewStore.swift"), "utf8");
-  assert.match(store, /func suspendAllMedia\([^\n]*\) \{\s*managedWebViews\.forEach \{ SocialNotifications\.shared\.invalidateWebAlerts/u);
+  const suspension = store.match(/func suspendAllMedia\([^\n]*\) \{([\s\S]*?)\n    \}/u)?.[1];
+  assert.ok(suspension);
+  const invalidate = suspension.indexOf("managedWebViews.forEach { SocialNotifications.shared.invalidateWebAlerts(in: $0) }");
+  assert.ok(invalidate >= 0 && invalidate < suspension.indexOf("guard !mediaPlaybackIsSuspended"),
+    "Every suspension must invalidate alerts for all managed web views, even if playback is already paused");
 });

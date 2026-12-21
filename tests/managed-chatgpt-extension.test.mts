@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -31,7 +32,8 @@ try {
   await mkdir(join(source, "_metadata"));
   await writeFile(join(source, "_metadata", "ignored.json"), "{}\n");
   const baselineDirectory = join(root, "baseline");
-  const { publicKey: storePublicKey } = JSON.parse(await readFile("build/browser-store.json", "utf8"));
+  const projectRoot = existsSync("build/browser-store.json") ? process.cwd() : join(process.cwd(), "..", "..");
+  const { publicKey: storePublicKey } = JSON.parse(await readFile(join(projectRoot, "build", "browser-store.json"), "utf8"));
   const baseline = await prepareExtensionRelease(source, baselineDirectory, { storePublicKey });
   assert.equal(baseline.kind, "unsigned-store-upload", "a ZIP must never claim to be a signed installable CRX");
   assert.deepEqual(await verifyExtensionRelease(baselineDirectory), baseline);

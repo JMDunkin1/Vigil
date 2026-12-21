@@ -26,15 +26,11 @@ const socialDOMAdaptersSource = await readFile(
   join(projectRoot, "ios", "VigilSocial", "VigilSocial", "DOMAdapters.swift"),
   "utf8"
 );
-const instagramStableStart = socialDOMAdaptersSource.indexOf("private static let instagramStable =");
-const instagramLegacyStart = socialDOMAdaptersSource.indexOf(
-  "// Retained temporarily as a non-production reference"
-);
-assert.ok(instagramStableStart >= 0 && instagramLegacyStart > instagramStableStart);
-const instagramStableAdapterSource = socialDOMAdaptersSource.slice(
-  instagramStableStart,
-  instagramLegacyStart
-);
+const instagramStableAdapterSource = socialDOMAdaptersSource.match(
+  /private static let instagramStable = #"""([\s\S]*?)"""#/u
+)?.[1];
+assert.ok(instagramStableAdapterSource);
+assert.match(socialDOMAdaptersSource, /case \.instagram: instagramStable\b/u);
 const socialRootViewSource = await readFile(
   join(projectRoot, "ios", "VigilSocial", "VigilSocial", "RootView.swift"),
   "utf8"
@@ -254,7 +250,7 @@ assert.doesNotMatch(
 );
 assert.match(
   instagramStableAdapterSource,
-  /new MutationObserver\([\s\S]*?attributeFilter: \['href', 'aria-label', 'alt', 'role', 'src', 'srcset', 'poster', 'aria-hidden'\]/u,
+  /new MutationObserver\([\s\S]*?attributeFilter: \['href', 'aria-label', 'placeholder', 'alt', 'role', 'src', 'srcset', 'poster', 'aria-hidden', 'data-testid'\]/u,
   "the production Instagram adapter must observe recycled identities without watching style and class churn"
 );
 assert.match(
@@ -264,8 +260,13 @@ assert.match(
 );
 assert.match(
   instagramStableAdapterSource,
-  /'suggested for you'[\s\S]*?'suggested posts'[\s\S]*?'suggested reels'[\s\S]*?'because you watched'[\s\S]*?'because you follow'/u,
+  /exactLeafLabel\(card, \['suggested posts', 'suggested reels', 'because you watched', 'because you follow'\]\)/u,
   "Level 2 must recognize conservative exact labels for Instagram recommendation cards"
+);
+assert.match(
+  instagramStableAdapterSource,
+  /exactLeafLabel\(card, \['suggested for you', 'suggestions for you'\], outsideAccounts\)/u,
+  "Account suggestions must remain distinct from suggested posts"
 );
 assert.match(
   instagramStableAdapterSource,

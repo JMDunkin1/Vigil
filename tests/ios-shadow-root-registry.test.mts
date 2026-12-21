@@ -77,13 +77,13 @@ const declarations = [...source.matchAll(/const ([A-Za-z][A-Za-z0-9]*) = ROOT_RE
 assert.deepEqual(declarations.map(declaration => [ownerAt(declaration.index!), declaration[1]]), [
   ["contentFilterBootstrap", "protectedRoots"],
   ["earlyMediaGate", "mediaRoots"],
-  ["instagramCompatibilityScript", "mediaRoots"],
+  ["instagramStableCompatibilityScript", "mediaRoots"],
   ["common", "inspectionRoots"],
   ["focusedSocialAdapter", "closedRoots"]
 ], "every named safety/compatibility adapter must retain its live shadow roots without owning dead trees");
 const installations = [...source.matchAll(/\.replacingOccurrences\(of: "ROOT_REGISTRY_FACTORY", with: rootRegistryFactory\)/gu)];
 assert.deepEqual(installations.map(installation => ownerAt(installation.index!)), [
-  "contentFilterBootstrap", "earlyMediaGate", "instagramCompatibilityScript", "common", "expandedServiceScript"
+  "contentFilterBootstrap", "earlyMediaGate", "instagramStableCompatibilityScript", "common", "expandedServiceScript"
 ], "each registry declaration must be expanded into its actual shipped script");
 assert.equal(installations.length, declarations.length);
 for (const [declaration, name, initializer] of declarations) {

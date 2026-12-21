@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { normalizeUsageDay, syncDeviceUsageSnapshot, usageLimitBuckets } from "../src/usage.js";
+import { defaultState } from "../src/defaults.js";
+import { normalizeUsageDay, syncDeviceUsageSnapshot, usageLimitBuckets, usageSummary } from "../src/usage.js";
 import type { UsageSegment, UsageState } from "../src/types.js";
 
 const now = new Date(2026, 8, 17, 12);
@@ -55,6 +56,34 @@ for (let trial = 0; trial < 200; trial += 1) {
   assert.equal(normalized.totalSeconds, 100, "overlapping devices must count wall time only once");
   assert.deepEqual(normalized.apps, { Mac: 50, "First Phone": 20, "Second Phone": 30 },
     "phone priority and stable insertion order must survive overlap and removal of the first winner");
+}
+
+{
+  const state = defaultState();
+  state.profiles[0].blockedApps = ["Phone"];
+  state.settings.activeProfileId = state.profiles[0].id;
+  const phone = {
+    totalSeconds: 30, apps: { Phone: 30 }, sites: {}, opens: { apps: { Phone: 2 }, sites: {} },
+    segmentTimelineComplete: true as const, segments: [segment(0, 10), segment(10, 20), segment(30, 40)]
+  };
+  const day = normalizeUsageDay({ devices: { phone } });
+  assert.deepEqual(day.segments, [segment(0, 20), segment(30, 40)], "only adjacent spans should coalesce");
+  const usage = { [dayKey]: { ...day, deviceTotalsMode: "by-device" } };
+  const first = usageSummary(usage, state, now);
+  assert.equal(first.distractingSeconds, 30);
+  assert.equal(first.devices.phone.appOpenCount, 2);
+
+  day.devices.computer = {
+    totalSeconds: 50, apps: { Mac: 50 }, sites: {}, opens: { apps: {}, sites: {} },
+    segmentTimelineComplete: true, segments: [segment(0, 50, "Mac")]
+  };
+  const second = usageSummary(usage, state, now);
+  assert.equal(second.totalSeconds, 50, "the next report must account for newly arrived overlapping activity");
+  assert.equal(second.distractingSeconds, 30);
+  assert.equal(second.devices.computer.totalSeconds, 50);
+  assert.equal(second.devices.computer.distractingSeconds, 0);
+  assert.equal(second.devices.phone.distractingSeconds, 30);
+  assert.deepEqual(phone.segments, [segment(0, 10), segment(10, 20), segment(30, 40)]);
 }
 
 // Limit progress reads device counters even when their timelines overlap.

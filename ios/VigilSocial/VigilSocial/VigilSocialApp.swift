@@ -88,9 +88,9 @@ struct VigilSocialApp: App {
                         UIApplication.shared.isIdleTimerDisabled = false
                         device.isBatteryMonitoringEnabled = wasMonitoring
                     }
-                    func refreshIdleTimer() {
-                        UIApplication.shared.isIdleTimerDisabled = device.batteryState == .charging
-                            || device.batteryState == .full
+                    @MainActor func refreshIdleTimer() {
+                        let state = device.batteryState
+                        UIApplication.shared.isIdleTimerDisabled = state == .charging || state == .full
                     }
                     refreshIdleTimer()
                     for await _ in NotificationCenter.default.notifications(named: UIDevice.batteryStateDidChangeNotification) {

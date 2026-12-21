@@ -54,6 +54,28 @@ scenarios.push({ name: 'An abandoned Send presentation cannot pin the chat forev
     condition: "!document.documentElement.hasAttribute('data-vigil-single-reel')" },
   { condition: "fixtureLocks.filter(p=>p.type==='reelScrollLock').at(-1)?.locked===false" }
 ] });
+const narrow = html.replace('#picker{position:fixed;inset:150px 0 0;',
+  '#picker{position:fixed;top:110px;left:175px;width:40px;height:530px;overflow:hidden;')
+  .replace("picker.innerHTML='", "picker.innerHTML='<div style=\"position:fixed;inset:0\"><section id=\"panel\" style=\"margin-top:56px;background:white\">")
+  .replace('<button id="dismiss"', '<div id="actions" style="overflow:hidden;height:120px"><div style="width:696px"><button aria-label="Copy link">Copy</button><button aria-label="See all">See all</button></div></div></section></div><button id="dismiss"');
+scenarios.push({ name: 'Narrow Share dialog exposes vertical people and horizontal actions', html: narrow,
+  path: '/direct/t/friend/', steps: [
+    scenarios[0].steps[0],
+    { action: "document.getElementById('send').click()", condition: "document.getElementById('panel')?.dataset.vigilInstagramRecipientSheet==='true'" },
+    { condition: `(() => {
+      const list=document.getElementById('recipients'),rail=document.getElementById('actions');
+      const regions=fixtureLocks.filter(p=>p.type==='reelScrollLock').at(-1).scrollingRegions;
+      const allowed=n=>{const r=n.getBoundingClientRect(),x=0.85,y=(r.top+r.bottom)/2/innerHeight;
+        const wheel=new WheelEvent('wheel',{bubbles:true,cancelable:true,deltaX:n===rail?80:0,deltaY:n===list?80:0});
+        n.dispatchEvent(wheel);
+        return !wheel.defaultPrevented && getComputedStyle(n).touchAction==='auto'
+          && regions.some(([l,t,w,h])=>x>=l&&x<=l+w&&y>=t&&y<=t+h)};
+      list.scrollTop=150;rail.scrollLeft=130;
+      return list.scrollTop===150 && rail.scrollLeft===130 && getComputedStyle(rail).overflowX==='auto'
+        && allowed(list) && allowed(rail) && !regions.some(r=>r[1]<.04);
+    })()` },
+    ...scenarios[0].steps.slice(4,8)
+  ] });
 const directory = await mkdtemp(join(tmpdir(), 'vigil-instagram-send-'));
 try {
   await Promise.all([

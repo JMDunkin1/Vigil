@@ -145,7 +145,7 @@ assert.match(mainSource, /ipcMain\.handle\("vigil:api-request", handlePrivateApi
 assert.match(mainSource, /ipcMain\.handle\("vigil:setup-open", handleSetupOpen\)/u);
 assert.match(mainSource, /destination === "accessibility"[\s\S]*?isTrustedAccessibilityClient\(true\)[\s\S]*?Privacy_Accessibility/u);
 assert.match(mainSource, /destination === "extension"[\s\S]*?chromewebstore\.google\.com\/detail\/[\s\S]*?join\(RUNTIME_ROOT, "extension", "manifest\.json"\)[\s\S]*?showItemInFolder/u);
-assert.match(mainSource, /value\.extensionId !== BUILT_IN_CHROME_EXTENSION_ID/u, "a packaged store shortcut must use only Vigil's trusted extension ID");
+assert.match(mainSource, /value\.extensionId !== STORE_CHROME_EXTENSION_ID/u, "a packaged store shortcut must use only Vigil's trusted store extension ID");
 assert.doesNotMatch(mainSource, /handleSetupOpen[\s\S]*?shell\.openExternal\(String\(value/u, "renderer input must never become an arbitrary external URL");
 assert.match(mainSource, /APP_URL = `\$\{APP_SCHEME\}:\/\/\$\{APP_HOST\}\//u);
 assert.match(
