@@ -453,8 +453,6 @@ export const BRICK_ALLOWED_SITES = [
 ];
 
 export const IOS_UNGUARDED_BROWSER_BUNDLE_IDS = [
-  // ChatGPT opens external pages in an embedded viewer without the Safari guards.
-  "com.openai.chat",
   "com.google.chrome.ios",
   "org.mozilla.ios.Firefox",
   "org.mozilla.ios.Focus",

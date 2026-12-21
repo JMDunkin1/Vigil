@@ -72,7 +72,7 @@ enum DOMAdapters {
             + documentIdentityBootstrap
             + (service == .instagram && ProcessInfo.processInfo.environment["VIGIL_WEB_INSPECT"] == "1"
                 ? "window.__vigilInstagramDiagnostics = true;" : "")
-            + (service == .instagram ? instagramCallingCompatibility + instagramActivityFeedCompatibility + instagramOutgoingUnreadCompatibility + instagramInboxBadgeBootstrap + instagramReferenceSearchGuard + instagramSharedContentSeed(sharedContentURL) + instagramSingleReelGuard : "")
+            + (service == .instagram ? instagramCallingCompatibility + instagramActivityFeedCompatibility + instagramOutgoingUnreadCompatibility + instagramInboxBadgeBootstrap + instagramHeartBadge + instagramReferenceSearchGuard + instagramSharedContentSeed(sharedContentURL) + instagramSingleReelGuard : "")
             + safetyBootstrap
         )
     }
@@ -2660,6 +2660,68 @@ enum DOMAdapters {
       for (const event of ['online', 'pageshow', 'popstate']) addEventListener(event, refresh);
       addEventListener('pagehide', stop);
       refresh();
+    })();
+    """#
+
+    // Opening Notifications updates the activity inbox but can leave the Home
+    // heart's Relay count stale. Re-read the same badge query and let Instagram
+    // render the result. Never mark items seen or touch the Threads badge.
+    static let instagramHeartBadge = #"""
+    (() => {
+      if (window !== top || location.origin !== 'https://www.instagram.com'
+          || window.__vigilHeartBadgeInstalled) return;
+      window.__vigilHeartBadgeInstalled = true;
+      let timer, subscription, deadline, enteredInbox = false, lastRefresh = -Infinity;
+      const stop = () => {
+        clearTimeout(timer);
+        clearTimeout(deadline);
+        subscription?.unsubscribe();
+        subscription = null;
+      };
+      const home = () => location.pathname === '/' && !document.hidden;
+      const refresh = (remaining = 20) => {
+        if (!home()) return;
+        const retry = () => {
+          if (remaining > 0) timer = setTimeout(() => refresh(remaining - 1), 400);
+        };
+        if (!document.querySelector('a[href="/notifications/"],a[href="/notifications"]')) return retry();
+        try {
+          const load = name => {
+            const value = window.require(name);
+            return value?.default || value;
+          };
+          const relay = load('CometRelay'), env = load('PolarisRelayEnvironment');
+          const query = load('usePolarisNotificationsNavItemQuery.graphql');
+          if (query?.params?.name !== 'usePolarisNotificationsNavItemQuery'
+              || query.params.operationKind !== 'query' || !load('CurrentUser').isLoggedIn()) return;
+          // The activity device ID differs from the Direct messaging ID.
+          // Reuse only the unique argument in this page's active Relay store.
+          const root = env.getStore().getSource().get('client:root');
+          const keys = Object.keys(root || {}).filter(key => key.startsWith('xdt_notification_badge(device_id:'));
+          if (!keys.length) return retry();
+          if (keys.length !== 1 || !keys[0].endsWith(')')) return;
+          const id = JSON.parse(keys[0].slice(keys[0].indexOf(':') + 1, -1));
+          if (typeof id !== 'string' || !id) return;
+          subscription = relay.fetchQuery(env, query, { device_id: id },
+            { fetchPolicy: 'network-only', networkCacheConfig: { force: true } })
+            .subscribe({ error: () => {}, complete: () => {} });
+          lastRefresh = Date.now();
+          enteredInbox = false;
+          deadline = setTimeout(stop, 8000);
+        } catch (_) { retry(); }
+      };
+      const route = () => {
+        if (/^\/notifications\/?$/.test(location.pathname)) enteredInbox = true;
+        if (!home()) { stop(); return; }
+        if (!enteredInbox && Date.now() - lastRefresh < 30000) return;
+        stop();
+        timer = setTimeout(refresh, 450);
+      };
+      document.addEventListener('__vigilInstagramHistoryChanged', route);
+      document.addEventListener('visibilitychange', route);
+      for (const event of ['pageshow','popstate','online']) addEventListener(event, route);
+      addEventListener('pagehide', stop);
+      route();
     })();
     """#
 

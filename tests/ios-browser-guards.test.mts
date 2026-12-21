@@ -6,11 +6,15 @@ import { recordValue } from "./test-helpers.mjs";
 
 const safari = "com.apple.mobilesafari";
 const companion = "tech.caseline.vigil.instagram";
+const chatgpt = "com.openai.chat";
 const unavailableApps = [...IOS_UNGUARDED_BROWSER_BUNDLE_IDS, "com.valvesoftware.Steam"];
 const customBlock = "example.previously.blocked";
+assert.ok(!defaultState().deviceControls.ios.blockedAppBundleIds.includes(chatgpt));
+assert.ok(normalizeIosSettings({ blockedAppBundleIds: [chatgpt] }).blockedAppBundleIds.includes(chatgpt),
+  "an explicit ChatGPT block must still be respected");
 // Pin the reported hole and the current identities that the previous inventory
 // missed. Blocking startpage.com cannot prevent direct Reddit navigation here.
-for (const id of ["com.openai.chat", "com.startpage.app", "com.ecosia.ecosiaapp", "com.qwant.mobile",
+for (const id of ["com.startpage.app", "com.ecosia.ecosiaapp", "com.qwant.mobile",
   "com.Presearch.BrowseriOS", "com.kagi.kagiiOS", "com.vivaldi.browser",
   "com.miketigas.OnionBrowser", "company.thebrowser.ArcMobile2"]) {
   assert.ok(IOS_UNGUARDED_BROWSER_BUNDLE_IDS.includes(id), `native browser regression: ${id}`);
@@ -37,7 +41,7 @@ for (const focused of [false, true]) for (const mode of ["denylist", "allowlist"
     enabled: true,
     mode,
     blockedAppBundleIds: [customBlock],
-    allowedAppBundleIds: [safari, companion, ...unavailableApps]
+    allowedAppBundleIds: [safari, companion, chatgpt, ...unavailableApps]
   };
   state.profiles[0]!.mode = mode === "allowlist" ? "allowlist" : "blocklist";
   if (focused) state.activeSessions.phone = {
@@ -59,6 +63,7 @@ for (const focused of [false, true]) for (const mode of ["denylist", "allowlist"
   }
   assert.equal(appList.includes(safari), effectiveAllowlist, "guarded Safari must remain available");
   assert.equal(appList.includes(companion), effectiveAllowlist, "guarded Vigil companion must remain available");
+  assert.equal(appList.includes(chatgpt), effectiveAllowlist, "ChatGPT must be available by default and when explicitly allowed in focus");
   assert.ok(payloads.some(value => value.PayloadType === "com.apple.webcontent-filter" && value.FilterType === "BuiltIn" && value.AutoFilterEnabled === true), "blocking browsers must preserve supervised web filtering");
 }
 

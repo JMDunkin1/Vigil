@@ -11,7 +11,8 @@ const run = promisify(execFile);
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const source = await readFile(join(root, "ios/VigilSocial/VigilSocial/DOMAdapters.swift"), "utf8");
 const script = source.match(/static let instagramInboxBadgeBootstrap = #"""([\s\S]*?)"""#/u)?.[1];
-assert.ok(script);
+const heart = source.match(/static let instagramHeartBadge = #"""([\s\S]*?)"""#/u)?.[1];
+assert.ok(script && heart);
 const runner = await readFile(join(root, "tests/fixtures/instagram-comments-interaction.swift"), "utf8");
 const html = (count, delay = 0) => `<!doctype html><html><body>
 <nav><a href="/direct/inbox/" aria-label="Messages">Messages<span id="badge"></span></a></nav>
@@ -63,10 +64,38 @@ const scenarios = [
       { condition: "document.querySelector('#badge').textContent==='2'&&fixtureRequests===1" }
     ] }
 ];
+const heartHTML = `<body><a href="/notifications/">Heart<span id="dot">1</span></a><script>
+window.calls=0;window.serverCount=1;window.threads=1;
+const root={'xdt_notification_badge(device_id:"web-heart")':{__ref:'badge'}};
+const env={getStore:()=>({getSource:()=>({get:key=>key==='client:root'?root:null})})};
+const modules={
+  PolarisRelayEnvironment:env, CurrentUser:{isLoggedIn:()=>true},
+  'usePolarisNotificationsNavItemQuery.graphql':{params:{name:'usePolarisNotificationsNavItemQuery',operationKind:'query'}},
+  CometRelay:{fetchQuery(environment,query,args,options){
+    if(environment!==env||args.device_id!=='web-heart'||options.fetchPolicy!=='network-only')throw Error('wrong request');
+    calls++;
+    return {subscribe(observer) {
+      const timer=setTimeout(()=>{document.getElementById('dot').textContent=String(serverCount);observer.complete()},30);
+      return {unsubscribe:()=>clearTimeout(timer)};
+    }};
+  }}
+};
+window.require=name=>modules[name];
+window.visit=path=>{history.pushState({},'',path);document.dispatchEvent(new Event('__vigilInstagramHistoryChanged'))};
+</script></body>`;
+scenarios.push({name:'Heart refreshes after reading activity, independently of Threads',documentStart:true,
+  path:'/',html:heartHTML,steps:[
+    {condition:'calls===1'},
+    {action:"visit('/notifications/');serverCount=0;visit('/')",condition:"calls===2&&document.getElementById('dot').textContent==='0'&&threads===1"},
+    {action:"visit('/notifications/');serverCount=2;visit('/')",condition:"calls===3&&document.getElementById('dot').textContent==='2'"},
+    {action:"dispatchEvent(new Event('online'));dispatchEvent(new Event('pageshow'))",delay:600,condition:'calls===3'}
+  ]});
+scenarios.push({name:'No badge fetch or mark-as-seen request while in Notifications',documentStart:true,
+  path:'/notifications/',html:heartHTML,steps:[{delay:650,condition:'calls===0'}]});
 const directory = await mkdtemp(join(tmpdir(), "vigil-instagram-inbox-badge-"));
 try {
   await Promise.all([
-    writeFile(join(directory, "guard.js"), script), writeFile(join(directory, "stable.js"), ""),
+    writeFile(join(directory, "guard.js"), script + heart), writeFile(join(directory, "stable.js"), ""),
     writeFile(join(directory, "runner.swift"), runner),
     writeFile(join(directory, "scenarios.json"), JSON.stringify(scenarios))
   ]);
