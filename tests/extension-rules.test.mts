@@ -165,6 +165,42 @@ assert.ok(
 }
 
 {
+  const start = contentSource.indexOf("function resetAndPulse(");
+  const end = contentSource.indexOf("\nfunction handlePulseResult(", start);
+  assert.ok(start >= 0 && end > start);
+  let ms = 0;
+  let focused = true;
+  const seconds: number[] = [];
+  const context = createContext({
+    lastPulseAt: null, pulseGeneration: 0, performance: { now: () => ms },
+    document: { visibilityState: "visible", hasFocus: () => focused, title: "" },
+    location: { href: "https://example.com/" },
+    activatePageGuard() {}, applyAlwaysOnMatureContentRestrictions() {},
+    chrome: { runtime: { sendMessage(message: { seconds: number }) { seconds.push(message.seconds); } } }
+  });
+  runInContext(contentSource.slice(start, end), context);
+  runInContext('sendPulse("navigation", { guard: true }); resetAndPulse("activated"); resetAndPulse("activated")', context);
+  ms = 100;
+  runInContext('resetAndPulse("history")', context);
+  ms = 5000;
+  runInContext('sendPulse("heartbeat")', context);
+  ms += 1250;
+  focused = false;
+  runInContext("finishForegroundTime(); finishForegroundTime()", context);
+  ms = 60000;
+  runInContext('sendPulse("heartbeat")', context);
+  focused = true;
+  runInContext('resetAndPulse("activated")', context);
+  ms += 500;
+  runInContext('sendPulse("heartbeat")', context);
+  ms += 300;
+  runInContext("document.visibilityState = 'hidden'; finishForegroundTime(); finishForegroundTime()", context);
+  ms += 60000;
+  runInContext("document.visibilityState = 'visible'; resetAndPulse('activated')", context);
+  assert.deepEqual(seconds, [0, 0, 0, 0, 5, 1.25, 0, 0.5, 0.3, 0]);
+}
+
+{
   const start = contentSource.indexOf("function handlePulseResult(");
   const end = contentSource.indexOf("\nfunction patchHistory(", start);
   assert.ok(start >= 0 && end > start, "the pulse-result handler must remain available for behavior tests");

@@ -2,7 +2,7 @@ import { PROTECTION_THEME_CSS } from "../src/protectionAppearance.js";
 import { installYouTubeCommentAvatarMask } from "../src/youtubeCommentAvatars.js";
 
 installYouTubeCommentAvatarMask();
-let lastPulseAt = Date.now();
+let lastPulseAt: number | null = null;
 let pulseGeneration = 0;
 let activePauseOverlay: PauseOverlayState | null = null;
 let mediaLockActive = false;
@@ -96,6 +96,7 @@ interface PauseMessage {
 }
 
 interface PulseOptions {
+  ending?: boolean;
   guard?: boolean;
 }
 
@@ -119,11 +120,14 @@ setInterval(() => {
   applyAlwaysOnYoutubeRestrictions();
   sendPulse("heartbeat");
 }, 5000);
+window.addEventListener("blur", finishForegroundTime);
+window.addEventListener("pagehide", finishForegroundTime);
 window.addEventListener("focus", () => resetAndPulse("activated"));
 window.addEventListener("pageshow", () => resetAndPulse("activated", { guard: true }));
 window.addEventListener("popstate", () => resetAndPulse("history", { guard: true }));
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") resetAndPulse("activated", { guard: true });
+  else finishForegroundTime();
 });
 document.addEventListener("play", pausePlayingMedia, true);
 document.addEventListener("keydown", trapPageKeys, true);
@@ -142,19 +146,31 @@ patchHistory("pushState");
 patchHistory("replaceState");
 
 function resetAndPulse(reason: PulseReason, options: PulseOptions = {}): void {
-  lastPulseAt = Date.now();
   applyAlwaysOnMatureContentRestrictions();
   sendPulse(reason, options);
 }
 
+function finishForegroundTime(): void {
+  // A short visit may end before the first five-second heartbeat.
+  if (lastPulseAt !== null) sendPulse("heartbeat", { ending: true });
+}
+
 function sendPulse(reason: PulseReason, options: PulseOptions = {}): void {
-  if (document.visibilityState !== "visible") return;
-  if (!options.guard && !document.hasFocus()) return;
+  const visible = document.visibilityState === "visible";
+  const focused = visible && document.hasFocus();
+  if (!options.ending && (!visible || (!options.guard && !focused))) return;
   if (options.guard) activatePageGuard();
+
+  // Focus, pageshow and navigation may all fire for one visit. Keep each
+  // policy check but only bill measured time, carrying small fractions.
+  const now = performance.now();
+  const elapsed = lastPulseAt === null ? 0 : (now - lastPulseAt) / 1000;
+  const seconds = elapsed >= 0.25 ? Math.min(15, elapsed) : 0;
+  if (options.ending || !focused) lastPulseAt = null;
+  else if (seconds || lastPulseAt === null) lastPulseAt = now;
+  if (options.ending && !seconds) return;
+
   const generation = ++pulseGeneration;
-  const now = Date.now();
-  const seconds = Math.max(1, Math.min(15, (now - lastPulseAt) / 1000));
-  lastPulseAt = now;
   try {
     chrome.runtime.sendMessage({
       type: "VIGIL_PULSE",
@@ -371,6 +387,8 @@ async function continueFromOverlay(decision: PauseOverlayDecision, intention: st
     });
     if (activePauseOverlay?.requestId !== decision.requestId) return;
     removePauseOverlay(true);
+    // The granted session begins here, after the wait on the overlay.
+    lastPulseAt = null;
     resetAndPulse("activated");
   } catch (error) {
     setOverlayStatus(button, errorMessage(error));

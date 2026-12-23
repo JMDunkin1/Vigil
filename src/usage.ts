@@ -26,6 +26,7 @@ type RawUsageBucket = Partial<UsageBucket> & {
 
 interface UsageRecordingOptions {
   device?: string;
+  countersOnly?: boolean;
   segment?: { startedAt: Date; endedAt: Date };
 }
 
@@ -57,7 +58,7 @@ export function recordUsage(
   now = new Date(),
   options: UsageRecordingOptions = {}
 ): void {
-  if (!sample?.app || !seconds || seconds < 0.25) return;
+  if (!sample?.app || !Number.isFinite(seconds) || seconds < 0.25) return;
   const slices = options.segment
     ? splitSecondsAcrossLocalDays(seconds, options.segment.startedAt, options.segment.endedAt)
     : [];
@@ -66,7 +67,7 @@ export function recordUsage(
       const day = ensureDay(usage, slice.dayKey);
       const device = ensureDeviceDay(day, normalizeUsageDevice(options.device || sample.device));
       incrementUsage(device, sample, slice.seconds);
-      recordUsageSegment(device, sample, slice);
+      if (!options.countersOnly) recordUsageSegment(device, sample, slice);
       recomputeDayTotals(day);
     }
     return;
@@ -74,7 +75,6 @@ export function recordUsage(
   const day = ensureDay(usage, dateKey(now));
   const device = ensureDeviceDay(day, normalizeUsageDevice(options.device || sample.device));
   incrementUsage(device, sample, seconds);
-  if (options.segment) recordUsageSegment(device, sample, options.segment);
   recomputeDayTotals(day);
 }
 
@@ -104,19 +104,21 @@ export function syncDeviceUsageSnapshot(
   input = input && typeof input === "object" ? input : {};
   const device = normalizeUsageSyncDevice(input.device ?? input.deviceTarget, options.allowedDevices);
   const dayKey = usageSnapshotDayKey(input, now);
-  const day = ensureDay(usage, dayKey);
-  const previous = ensureDeviceDay(day, device);
   const incoming = boundedUsageSnapshot(normalizeUsageBucket(input, now), dayKey);
   if (incoming.contextVersion !== 1 || incoming.openContextVersion !== 1) {
     incoming.legacyTargetAggregation = "sum";
   }
-  const incomingTimestamp = snapshotTimestamp(incoming.updatedAt);
+  const incomingTimestamp = Date.parse(incoming.updatedAt || "");
+  if (!Number.isFinite(incomingTimestamp)) throw new UsageSnapshotError("Usage snapshot timestamp is invalid.");
   if (incomingTimestamp > now.getTime() + 5 * 60 * 1000) {
     throw new UsageSnapshotError("Usage snapshot timestamp is too far in the future.");
   }
   if ((incoming.segments || []).some((segment) => Date.parse(segment.endedAt) > now.getTime() + 5 * 60 * 1000)) {
     throw new UsageSnapshotError("Usage snapshot contains activity too far in the future.");
   }
+  // Creating or upgrading a day mutates storage. Validate the entire snapshot first.
+  const day = ensureDay(usage, dayKey);
+  const previous = ensureDeviceDay(day, device);
   const segmentTimelineRolledOver = usageSegmentTimelineRolledOver(previous.segments, incoming.segments);
   if (segmentTimelineRolledOver) delete incoming.segmentTimelineComplete;
   const stale = hasUsageData(previous) && (
@@ -270,18 +272,33 @@ function normalizeAllowedUsageDevices(value: readonly unknown[] = DEVICE_TARGETS
   return devices.length ? devices : [...DEVICE_TARGETS];
 }
 
+// App and host names can also be inherited property names. Keep ordinary
+// JSON objects at the storage boundary, including for the "__proto__" key.
+function counter(map: Record<string, number> | undefined, name: string): number {
+  return map && Object.hasOwn(map, name) ? map[name] : 0;
+}
+
+function addCounter(map: Record<string, number>, name: string, amount: number, precision = round): void {
+  const value = precision(counter(map, name) + amount);
+  if (name === "__proto__") {
+    Object.defineProperty(map, name, { value, enumerable: true, writable: true, configurable: true });
+  } else {
+    map[name] = value;
+  }
+}
+
 function incrementUsage(bucket: UsageBucket, sample: UsageSample, seconds: number): void {
   const app = sample.app;
   if (!app) return;
-  bucket.apps[app] = round((bucket.apps[app] || 0) + seconds);
+  addCounter(bucket.apps, app, seconds);
 
   if (sample.hostname) {
-    bucket.sites[sample.hostname] = round((bucket.sites[sample.hostname] || 0) + seconds);
+    addCounter(bucket.sites, sample.hostname, seconds);
   }
   if (bucket.contextVersion === 1) {
     bucket.contexts ||= {};
     const context = usageContextKey(sample);
-    bucket.contexts[context] = round((bucket.contexts[context] || 0) + seconds);
+    addCounter(bucket.contexts, context, seconds);
   }
 
   bucket.totalSeconds = round((bucket.totalSeconds || 0) + seconds);
@@ -306,11 +323,13 @@ function recordUsageSegment(
   if (!bucket.segments.length) bucket.segmentTimelineComplete = true;
   const previous = bucket.segments.at(-1);
   const previousEnd = Date.parse(previous?.endedAt || "");
+  const previousStart = Date.parse(previous?.startedAt || "");
   if (previous
     && previous.app === segment.app
     && String(previous.hostname || "") === String(segment.hostname || "")
-    && Number.isFinite(previousEnd)
-    && startMs <= previousEnd + 5_000) {
+    // Allow millisecond truncation between monotonic polls and wall time.
+    && startMs <= previousEnd + 1 && endMs >= previousStart) {
+    if (startMs < previousStart) previous.startedAt = segment.startedAt;
     previous.endedAt = new Date(Math.max(previousEnd, endMs)).toISOString();
     return;
   }
@@ -326,15 +345,15 @@ function recordOpenForBucket(bucket: UsageBucket, sample: UsageSample, previousS
   const appChanged = Boolean(app && app !== previousSample?.app);
   const siteChanged = Boolean(sample.hostname && sample.hostname !== previousSample?.hostname);
   if (app && appChanged) {
-    bucket.opens.apps[app] = (bucket.opens.apps[app] || 0) + 1;
+    addCounter(bucket.opens.apps, app, 1);
   }
   if (sample.hostname && siteChanged) {
-    bucket.opens.sites[sample.hostname] = (bucket.opens.sites[sample.hostname] || 0) + 1;
+    addCounter(bucket.opens.sites, sample.hostname, 1);
   }
   if (bucket.openContextVersion === 1 && (appChanged || siteChanged)) {
     bucket.openContexts ||= {};
     const context = usageContextKey(sample);
-    bucket.openContexts[context] = (bucket.openContexts[context] || 0) + 1;
+    addCounter(bucket.openContexts, context, 1);
   }
 
   bucket.updatedAt = new Date().toISOString();
@@ -545,14 +564,28 @@ function aggregateTimedSegments(segments: TimedUsageSegment[], includeSegments =
   if (!segments.length) return aggregate;
   // Only the persisted/display timeline needs ISO timestamps for each span.
   if (includeSegments) aggregate.segments = [];
+  let totalMs = 0;
   const attribute = (winner: TimedUsageSegment, startMs: number, endMs: number) => {
-    incrementTimedUsage(aggregate, winner, (endMs - startMs) / 1000);
+    // An overlap can divide one interval into thousands of tiny spans.
+    // Sum integer milliseconds before rounding any displayed duration.
+    const ms = endMs - startMs;
+    totalMs += ms;
+    addCounter(aggregate.apps, winner.app, ms, Math.round);
+    if (winner.hostname) addCounter(aggregate.sites, winner.hostname, ms, Math.round);
+    addCounter(aggregate.contexts, usageContextKey(winner), ms, Math.round);
     if (aggregate.segments) appendAttributedSegment(aggregate.segments, winner, startMs, endMs);
+  };
+  const finish = () => {
+    aggregate.totalSeconds = round(totalMs / 1000);
+    for (const values of [aggregate.apps, aggregate.sites, aggregate.contexts]) {
+      for (const key of Object.keys(values)) values[key] = round(values[key] / 1000);
+    }
+    return aggregate;
   };
   // A chronological, non-overlapping stream already has one winner per span.
   if (segments.every((segment, i) => i === 0 || segment.startMs >= segments[i - 1].endMs)) {
     for (const segment of segments) attribute(segment, segment.startMs, segment.endMs);
-    return aggregate;
+    return finish();
   }
 
   const events = new Map<number, UsageSegmentEvents>();
@@ -581,16 +614,7 @@ function aggregateTimedSegments(segments: TimedUsageSegment[], includeSegments =
     const winner = (activePhone.size ? activePhone : activeComputer).values().next().value;
     if (winner) attribute(winner, startMs, endMs);
   }
-  return aggregate;
-}
-
-function incrementTimedUsage(bucket: UsageBucket, segment: TimedUsageSegment, seconds: number): void {
-  bucket.totalSeconds = round(bucket.totalSeconds + seconds);
-  bucket.apps[segment.app] = round((bucket.apps[segment.app] || 0) + seconds);
-  if (segment.hostname) bucket.sites[segment.hostname] = round((bucket.sites[segment.hostname] || 0) + seconds);
-  bucket.contexts ||= {};
-  const context = usageContextKey(segment);
-  bucket.contexts[context] = round((bucket.contexts[context] || 0) + seconds);
+  return finish();
 }
 
 function appendAttributedSegment(target: UsageSegment[], segment: TimedUsageSegment, startMs: number, endMs: number): void {
@@ -635,14 +659,14 @@ function attributeBrowserExtensionSites(segments: TimedUsageSegment[], bucket: U
   for (const [context, seconds] of Object.entries(bucket.contexts || {})) {
     const sample = usageContextSample(context);
     if (sample?.app === BROWSER_EXTENSION_APP && sample.hostname) {
-      extensionSites[sample.hostname] = round((extensionSites[sample.hostname] || 0) + seconds);
+      addCounter(extensionSites, sample.hostname, seconds);
     }
   }
   if (!Object.keys(extensionSites).length) return segments;
 
   const timedSites = aggregateTimedSegments(segments).sites;
   const pendingSites = Object.entries(extensionSites).flatMap(([hostname, seconds]) => {
-    const remaining = round(Math.max(0, seconds - Number(timedSites[hostname] || 0)));
+    const remaining = round(Math.max(0, seconds - counter(timedSites, hostname)));
     return remaining > 0 ? [{ hostname, seconds: remaining }] : [];
   });
   if (!pendingSites.length) return segments;
@@ -761,8 +785,8 @@ function usageContextsComplete(
   for (const [context, seconds] of Object.entries(contexts)) {
     const sample = usageContextSample(context);
     if (!sample?.app) return false;
-    contextApps[sample.app] = round((contextApps[sample.app] || 0) + seconds);
-    if (sample.hostname) contextSites[sample.hostname] = round((contextSites[sample.hostname] || 0) + seconds);
+    addCounter(contextApps, sample.app, seconds);
+    if (sample.hostname) addCounter(contextSites, sample.hostname, seconds);
   }
   return numberMapsEqual(contextApps, apps) && numberMapsEqual(contextSites, sites);
 }
@@ -780,17 +804,17 @@ function openContextsComplete(
   for (const [context, count] of Object.entries(contexts)) {
     const sample = usageContextSample(context);
     if (!sample?.app) return false;
-    byApp[sample.app] = (byApp[sample.app] || 0) + count;
-    if (sample.hostname) bySite[sample.hostname] = (bySite[sample.hostname] || 0) + count;
-    if (!(sample.app in opens.apps) && !(sample.hostname && sample.hostname in opens.sites)) return false;
+    addCounter(byApp, sample.app, count);
+    if (sample.hostname) addCounter(bySite, sample.hostname, count);
+    if (!Object.hasOwn(opens.apps, sample.app) && !(sample.hostname && Object.hasOwn(opens.sites, sample.hostname))) return false;
   }
-  return Object.entries(opens.apps).every(([app, count]) => (byApp[app] || 0) >= count)
-    && Object.entries(opens.sites).every(([site, count]) => (bySite[site] || 0) >= count);
+  return Object.entries(opens.apps).every(([app, count]) => counter(byApp, app) >= count)
+    && Object.entries(opens.sites).every(([site, count]) => counter(bySite, site) >= count);
 }
 
 function numberMapsEqual(left: Record<string, number>, right: Record<string, number>): boolean {
   const keys = new Set([...Object.keys(left), ...Object.keys(right)]);
-  return [...keys].every((key) => Math.abs(Number(left[key] || 0) - Number(right[key] || 0)) < 0.01);
+  return [...keys].every((key) => Math.abs(counter(left, key) - counter(right, key)) < 0.01);
 }
 
 function secondsMap(value: unknown): Record<string, number> {
@@ -821,9 +845,7 @@ function numberMap(
     const name = String(rawName || "").trim();
     const number = Number(rawValue);
     if (!name || !Number.isFinite(number) || number <= 0) continue;
-    output[name] = options.integer
-      ? Math.round((output[name] || 0) + number)
-      : round((output[name] || 0) + number);
+    addCounter(output, name, number, options.integer ? Math.round : round);
   }
 
   return output;
@@ -845,7 +867,7 @@ function finiteSeconds(value: unknown): number | null {
 
 function mergeNumberMap(target: Record<string, number>, values: Record<string, number> = {}): void {
   for (const [name, value] of Object.entries(values || {})) {
-    target[name] = round((target[name] || 0) + Number(value || 0));
+    addCounter(target, name, Number(value || 0));
   }
 }
 
@@ -961,7 +983,7 @@ function usageSegmentRanges(segments: UsageSegment[] | undefined): Array<{ start
 }
 
 function numberMapRegressed(previous: Record<string, number> | undefined, incoming: Record<string, number> | undefined): boolean {
-  return Object.entries(previous || {}).some(([key, value]) => Number(incoming?.[key] || 0) < Number(value || 0));
+  return Object.entries(previous || {}).some(([key, value]) => counter(incoming, key) < Number(value || 0));
 }
 
 function hasUsageData(bucket: Partial<UsageBucket> = {}): boolean {

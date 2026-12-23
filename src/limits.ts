@@ -1,5 +1,5 @@
 import { endOfToday, dateKey } from "./time.js";
-import { usageContextSample, usageLimitBuckets } from "./usage.js";
+import { deviceUsageCounters, usageContextSample, usageLimitBuckets } from "./usage.js";
 import { parseBoolean } from "./booleans.js";
 import { clampInteger, normalizeTextList as normalizeTargets, normalizeWeekdays as normalizeDays } from "./normalizers.js";
 import {
@@ -20,6 +20,41 @@ type TargetLists = { apps: string[]; sites: string[] };
 type GuardOptions = { strictUnsupportedBrowserGuard?: boolean };
 
 export function activeLimitPolicy(state: VigilState, usage: UsageState, sample: UsageSample, now = new Date()): ActivePolicy | null {
+  return evaluateLimitSample(state, sample, now, () => usageLimitBuckets(usage[dateKey(now)]));
+}
+
+export function evaluateDeviceLimitBlocks(
+  state: VigilState,
+  usage: UsageState,
+  { device, dayKey }: { device: DeviceTarget; dayKey: string },
+  now: Date
+): string[] {
+  if (dayKey !== dateKey(now)) return [];
+  const devices = deviceUsageCounters(usage[dayKey]);
+  const bucket = devices[device];
+  if (!bucket) return [];
+
+  // A block can gain a device without gaining a new ID. Refresh its policy
+  // exactly once when the device first becomes a target.
+  const targeted = () => (state.limitBlocks || []).filter(block =>
+    new Date(block.until) > now && limitBlockTargetsDevice(block, device));
+  const before = new Set(targeted().map(block => block.id));
+  const buckets = Object.values(devices);
+  const evaluate = (sample: UsageSample) => evaluateLimitSample(state, sample, now, () => buckets);
+  // An open may precede the first measured second. Include both sets of
+  // counters and normalize the snapshot only once for the entire batch.
+  for (const app of new Set([...Object.keys(bucket.apps), ...Object.keys(bucket.opens.apps)])) {
+    evaluate({ app, device });
+  }
+  for (const hostname of new Set([...Object.keys(bucket.sites), ...Object.keys(bucket.opens.sites)])) {
+    evaluate({ app: "Mobile Safari", hostname, device });
+  }
+  return targeted().map(block => block.id).filter(id => !before.has(id));
+}
+
+function evaluateLimitSample(
+  state: VigilState, sample: UsageSample, now: Date, getBuckets: () => UsageBucket[]
+): ActivePolicy | null {
   cleanupExpiredLimitBlocks(state, now);
   if (!sample?.app) return null;
 
@@ -42,7 +77,7 @@ export function activeLimitPolicy(state: VigilState, usage: UsageState, sample: 
       return policyFromBlock(state, activeRuleBlock);
     }
 
-    buckets ??= usageLimitBuckets(usage[dateKey(now)]);
+    buckets ??= getBuckets();
     const rawProgress = rawRuleProgress(buckets, rule);
     const progress = adjustedRuleProgress(rawProgress, rule, now);
     const hit = rule.type === "open"

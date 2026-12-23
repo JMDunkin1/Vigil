@@ -266,9 +266,12 @@ export function evaluateExtensionCheck(state: VigilState, usage: UsageState, inp
   }
 
   const seconds = clampSeconds(input.seconds);
-  if (seconds > 0) {
-    recordUsage(usage, sample, seconds, now);
-    recordIntentionalUseTime(state, sample, seconds, now);
+  if (seconds >= 0.25) {
+    // Split a heartbeat crossing midnight without turning extension hints
+    // into a second foreground timeline alongside the native monitor.
+    const segment = { startedAt: new Date(now.getTime() - seconds * 1000), endedAt: now };
+    recordUsage(usage, sample, seconds, now, { segment, countersOnly: true });
+    recordIntentionalUseTime(state, sample, seconds, now, { segment });
     recorded = true;
   }
 

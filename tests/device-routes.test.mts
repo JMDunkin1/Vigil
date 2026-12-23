@@ -230,6 +230,43 @@ try {
   assert.equal(usageBody.ok, true);
   assert.equal(softState.limitBlocks.some((block) => block.ruleId === "soft-lock-youtube-20-20-template"), true);
   assert.deepEqual(queuedReasons, ["device-usage-limit-block"]);
+  // Exercise the shipped route directly. Older MDM endpoints above use a legacy fixture.
+  const { handleDeviceApiRoute: syncRoute } = await import("../src/server/deviceRoutes.js");
+  const { normalizeLimitRule, activeLimitPolicy } = await import("../src/limits.js");
+  const { defaultState: currentState } = await import("../src/defaults.js");
+  const { recordOpen } = await import("../src/usage.js");
+  const current = currentState();
+  current.limitRules = [
+    normalizeLimitRule({ enabled: true, type: "open", apps: ["Reader"], unlocksAllowed: 0 }, undefined, "app"),
+    normalizeLimitRule({ enabled: true, type: "open", sites: ["example.com"], unlocksAllowed: 1 }, undefined, "site")
+  ];
+  const usage = {};
+  const queued: string[] = [];
+  const sample = { app: "Reader" };
+  recordOpen(usage, sample, null);
+  activeLimitPolicy(current, usage, sample);
+  assert.deepEqual(current.limitBlocks[0]?.deviceTargets, ["computer"]);
+
+  async function syncOpens(siteOpens: number) {
+    const response = mockResponse();
+    const url = new URL("http://127.0.0.1:8787/api/devices/usage");
+    const request = mockRequest("POST", url.pathname, {
+      device: "phone", opens: { apps: { Reader: 1 }, sites: { "example.com": siteOpens } }
+    }, { host: url.host, "x-vigil-intent": "vigil-app" });
+    await syncRoute(request, response, url, {
+      state: current, usage,
+      recordIosMdmPolicyQueue(reason) { queued.push(reason); return { queued: true }; }
+    });
+    assert.equal(response.statusCodeValue, 200);
+  }
+
+  await syncOpens(1);
+  assert.deepEqual(current.limitBlocks[0]?.deviceTargets, ["computer", "phone"]);
+  assert.equal(queued.length, 1, "extending an existing block to the phone needs a policy refresh");
+  await syncOpens(2);
+  assert.equal(current.limitBlocks.some(block => block.ruleId === "site"), true);
+  await syncOpens(2);
+  assert.equal(queued.length, 2, "replaying identical counters should not request another refresh");
 } finally {
   await rm(dataDir, { recursive: true, force: true });
 }
