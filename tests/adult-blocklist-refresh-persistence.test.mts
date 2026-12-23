@@ -75,6 +75,13 @@ try {
     adultBlocklistCustomUrl: "https://127.0.0.1/list.txt"
   })).status, 200);
 
+  const extend = "/api/adult-blocklist/extend";
+  assert.equal((await runtime.request({
+    method: "POST", path: extend, headers: { "Content-Type": "application/json" }, body: "{}"
+  })).status, 403, "only trusted local update requests can start an extension");
+  assert.equal((await post(extend, { adultBlocklistSourceId: "blocklistproject-porn" })).status, 409,
+    "automatic extension cannot apply a source switch or use caller-supplied settings");
+
   const response = await post("/api/adult-blocklist/refresh", {});
   assert.equal(response.status, 500);
 

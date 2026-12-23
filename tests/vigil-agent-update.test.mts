@@ -13,6 +13,7 @@ const targetCommit = "a".repeat(40);
 let statusReads = 0;
 let startCalls = 0;
 let startIntent = "";
+let extendCalls = 0;
 
 const server = createServer((request, response) => {
   const url = new URL(request.url || "/", "http://127.0.0.1");
@@ -72,6 +73,13 @@ const server = createServer((request, response) => {
     }));
     return;
   }
+  if (request.method === "POST" && url.pathname === "/api/adult-blocklist/extend") {
+    assert.equal(request.headers["x-vigil-intent"], "vigil-app");
+    assert.ok(statusReads >= 3, "check the feeds after post-restart verification");
+    extendCalls++;
+    response.end(JSON.stringify({ ok: true, added: 2, domainCount: 900002, skipped: ["offline-feed"] }));
+    return;
+  }
   if (request.method === "GET" && url.pathname === "/api/health") {
     response.end(JSON.stringify({
       liveness: { ok: true, status: "alive" },
@@ -102,11 +110,20 @@ try {
   const output = JSON.parse(result.stdout) as Record<string, unknown>;
   assert.equal(output.ok, true);
   assert.equal(output.updated, true);
+  assert.equal(extendCalls, 1);
+  assert.equal((output.blocklist as { added: number }).added, 2);
+  assert.match((output.blocklist as { message: string }).message, /offline-feed/);
   assert.equal(output.phase, "complete");
   assert.equal((output.target as { commit?: unknown }).commit, targetCommit);
   assert.equal(startCalls, 1, "the one-command pathway must start exactly one protected transaction");
   assert.equal(startIntent, "vigil-app", "the agent CLI must retain the loopback mutation intent guard");
   assert.ok(statusReads >= 3, "the agent CLI must wait for post-restart installed-build verification");
+  const current = await execFileAsync(process.execPath, [resolve(sourceRoot, "scripts", "vigil-agent.mjs"), "update"], {
+    cwd: sourceRoot, env: { ...process.env, VIGIL_URL: `http://127.0.0.1:${address.port}` }
+  });
+  assert.equal(JSON.parse(current.stdout).noUpdate, true);
+  assert.equal(extendCalls, 2, "an already-current app still checks upstream changes");
+  assert.equal(startCalls, 1);
 } finally {
   await new Promise<void>((resolveClose, rejectClose) => server.close((error) => error ? rejectClose(error) : resolveClose()));
 }

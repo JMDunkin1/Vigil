@@ -18,6 +18,7 @@ export const API_ROUTES = Object.freeze([
   { id: "appRelaunch", domain: "app", methods: ["POST"], path: "/api/app-relaunch" },
   { id: "settings", domain: "settings", methods: ["POST"], path: "/api/settings" },
   { id: "adultBlocklistSettings", domain: "hardening", methods: ["POST"], path: "/api/adult-blocklist/settings" },
+  { id: "adultBlocklistExtend", domain: "hardening", methods: ["POST"], path: "/api/adult-blocklist/extend" },
   { id: "adultBlocklistRefresh", domain: "hardening", methods: ["POST"], path: "/api/adult-blocklist/refresh" },
   { id: "panicStart", domain: "sessions", methods: ["POST"], path: "/api/panic/start" },
   { id: "protectionLevel", domain: "sessions", methods: ["POST"], path: "/api/protection/level" },

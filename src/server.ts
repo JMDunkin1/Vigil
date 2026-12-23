@@ -11,9 +11,9 @@ import { uptime as systemUptimeSeconds } from "node:os";
 import { basename, dirname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { prepareAdultBlocklistRefresh } from "./adultBlocklist.js";
+import { canExtendAdultBlocklist, prepareAdultBlocklistRefresh } from "./adultBlocklist.js";
 import type { AdultBlocklistRefreshPreparation } from "./adultBlocklist.js";
-import { apiRequestGuard, publicHostGuard } from "./apiSecurity.js";
+import { apiRequestGuard, localControlRequestGuard, publicHostGuard } from "./apiSecurity.js";
 import { hostedAdminRequired, requireHostedAccount } from "./auth.js";
 import { APP_NAME, BRICK_MODE_PROFILE_ID, PORT, SOFT_BLOCK_PROFILE_ID, defaultState } from "./defaults.js";
 import { isDirectRun } from "./directRun.js";
@@ -631,6 +631,19 @@ async function prepareMutationRequest(
     }
   }
 
+  if (method === "POST" && path === "/api/adult-blocklist/extend") {
+    const guard = localControlRequestGuard({ method, headers: request.headers, remoteAddress: request.socket.remoteAddress });
+    if (!guard.ok) {
+      sendJson(response, guard.status || 403, { error: guard.error || "Forbidden" });
+      return { handled: true, prepared };
+    }
+    if (!canExtendAdultBlocklist(state)) {
+      sendJson(response, 409, { error: "The default adult blocklist is disabled, unavailable or has a pending source change." });
+      return { handled: true, prepared };
+    }
+    prepared.adultBlocklistRefresh = await prepareAdultBlocklistRefresh(structuredClone(state));
+  }
+
   if (method === "POST" && path === "/api/adult-blocklist/refresh") {
     const hostGuard = publicHostGuard({ path, headers: request.headers, remoteAddress: request.socket.remoteAddress });
     const apiGuard = apiRequestGuard({ method, path, headers: request.headers, remoteAddress: request.socket.remoteAddress });
@@ -813,6 +826,7 @@ function requestDefersRoutinePersistence(method: string, path: string): boolean 
 function requestCommitsHandledFailure(method: string, path: string, status: number): boolean {
   return method === "POST" && (
     path === "/api/adult-blocklist/refresh"
+    || path === "/api/adult-blocklist/extend"
     || (path === "/api/emergency/confirm" && status === 410)
   );
 }
@@ -844,6 +858,7 @@ function companionNetworkRouteAllowed(method: string, path: string): boolean {
   if (path === "/api/health") return method === "GET";
   if (path === "/api/state") return method === "GET";
   if (path === "/api/app-update/status") return method === "GET";
+  if (path === "/api/adult-blocklist/extend") return method === "POST";
   if (path === "/api/app-update/start") return method === "POST";
   if (path === "/api/app-relaunch") return method === "POST";
   if (path === "/api/account/session") return method === "GET";

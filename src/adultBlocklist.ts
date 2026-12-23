@@ -7,16 +7,18 @@ import { request as httpsRequest } from "node:https";
 import { isIP } from "node:net";
 import type { LookupFunction } from "node:net";
 import { basename, dirname, join, resolve } from "node:path";
+import { Worker } from "node:worker_threads";
+import type { FeedReport } from "./adultBlocklistFeeds.js";
 import {
   buildPhoneBlocklistArtifact,
   writePhoneBlocklistArtifactAtomically,
+  type PhoneBlocklistArtifact,
   type PhoneBlocklistMetadata
 } from "./adultBlocklistPhoneArtifact.js";
 import {
   DEFAULT_ADULT_BLOCKLIST_PRELOAD_LIMIT,
   DEFAULT_ADULT_BLOCKLIST_SOURCE_ID,
-  DEFAULT_EXPLICIT_BLOCKED_SITES,
-  MINIMUM_DEFAULT_ADULT_BLOCKLIST_DOMAINS
+  DEFAULT_EXPLICIT_BLOCKED_SITES
 } from "./defaults.js";
 import { DATA_DIR, registerPersistenceRollback } from "./store.js";
 import { writeFileAtomically } from "./snapshotFiles.js";
@@ -53,6 +55,8 @@ interface AdultBlocklistSnapshot {
   hash: string;
   source: AdultBlocklistSourceSnapshot;
   audit?: AdultBlocklistQualityAudit;
+  feeds?: FeedReport[];
+  preloadOrder?: string[];
   domains: string[];
 }
 
@@ -71,6 +75,10 @@ export interface AdultBlocklistQualityAudit {
 
 export interface AdultBlocklistRefreshPreparation {
   attemptedAt: string;
+  baseHash?: string;
+  added?: number;
+  feeds?: FeedReport[];
+  phone?: { allowlist: string; artifact: PhoneBlocklistArtifact };
   source: AdultBlocklistSourceSnapshot;
   snapshot: AdultBlocklistSnapshot | null;
   error: Error | null;
@@ -114,10 +122,10 @@ export interface AdultBlocklistMatch extends UnknownRecord {
 export const ADULT_BLOCKLIST_SOURCES: AdultBlocklistSource[] = [
   {
     id: "blocklistproject-porn",
-    label: "Vigil 600K+ adult sites",
+    label: "Vigil combined adult blocklist",
     url: "https://blocklistproject.github.io/Lists/porn.txt",
     homepage: "https://github.com/blocklistproject/Lists",
-    license: "Unlicense",
+    license: "Multiple (see UPDATING.md)",
     format: "hosts"
   },
   {
@@ -216,6 +224,16 @@ export function clearAdultBlocklistSnapshotState(state: VigilState): void {
   state.adultBlocklist.source = null;
 }
 
+// The updater has no source, exception or settings input. A pending selection
+// can only be applied through the normal protected refresh route.
+export function canExtendAdultBlocklist(state: VigilState): boolean {
+  const selected = adultBlocklistSource(state);
+  return adultBlocklistEnabled(state)
+    && (state.settings.adultBlocklistSourceId || DEFAULT_ADULT_BLOCKLIST_SOURCE_ID) === DEFAULT_ADULT_BLOCKLIST_SOURCE_ID
+    && (!state.adultBlocklist.source || adultBlocklistSourceMatches(state.adultBlocklist.source, selected))
+    && !adultBlocklistSnapshotRequiredButUnavailable(state);
+}
+
 export async function refreshAdultBlocklist(
   state: VigilState,
   now = new Date(),
@@ -232,15 +250,37 @@ export async function prepareAdultBlocklistRefresh(
   const source = adultBlocklistSource(state);
   const attemptedAt = now.toISOString();
   try {
+    const previous = loadSelectedAdultBlocklistSnapshotSync(state);
+    if (source.id === DEFAULT_ADULT_BLOCKLIST_SOURCE_ID) {
+      if (!previous && (state.adultBlocklist.hash || state.adultBlocklist.snapshotPath || state.adultBlocklist.domainCount)) {
+        throw new Error("Cannot extend a missing or unverified committed blocklist.");
+      }
+      const input: AdultFeedInput = {
+        source: sourceSnapshot(source), attemptedAt,
+        previous: previous?.domains || [], feeds: previous?.feeds || [],
+        allowlist: normalizeAdultDomainList(state.adultBlocklist.allowlist),
+        preloadOrder: adultBlocklistPreloadDomains(state, { limit: ADULT_BLOCKLIST_BROWSER_SITE_RULE_LIMIT })
+      };
+      const result = hooks.request || hooks.resolve
+        ? await prepareAdultFeedUnion(input, hooks)
+        : await runAdultFeedWorker(input);
+      return { ...result, baseHash: previous?.hash || "" };
+    }
     const text = await fetchSourceText(source.url, hooks);
     const tldRegistryText = await fetchIanaTldRegistryText(hooks);
     const analyzed = analyzeAdultBlocklistText(text, tldRegistryText);
-    const domains = analyzed.domains;
-    const minimumDomains = source.id === DEFAULT_ADULT_BLOCKLIST_SOURCE_ID
-      ? MINIMUM_DEFAULT_ADULT_BLOCKLIST_DOMAINS
-      : MIN_REFRESH_DOMAINS;
-    if (analyzed.audit.normalizedDomainCount < minimumDomains) {
-      throw new Error(`Adult blocklist refresh returned only ${analyzed.audit.normalizedDomainCount} usable domains; ${minimumDomains} are required for ${source.label}.`);
+    if (analyzed.audit.normalizedDomainCount < MIN_REFRESH_DOMAINS) {
+      throw new Error(`Adult blocklist refresh returned only ${analyzed.audit.normalizedDomainCount} usable domains; ${MIN_REFRESH_DOMAINS} are required for ${source.label}.`);
+    }
+    // A deliberate protected source switch keeps its existing replacement semantics.
+    const retain = previous && adultBlocklistSourceMatches(previous.source, source);
+    const domains = retain ? uniqueDomains([...previous.domains, ...analyzed.domains]) : analyzed.domains;
+    if (retain) {
+      analyzed.audit.candidateLineCount += previous.domains.length;
+      analyzed.audit.normalizedLineCount += previous.domains.length;
+      analyzed.audit.normalizedDomainCount = domains.length + analyzed.audit.suffixRedundantCount;
+      analyzed.audit.exactDuplicateCount = analyzed.audit.normalizedLineCount - analyzed.audit.normalizedDomainCount;
+      analyzed.audit.compactedDomainCount = domains.length;
     }
     const hash = domainHash(domains);
     const snapshot: AdultBlocklistSnapshot = {
@@ -252,7 +292,7 @@ export async function prepareAdultBlocklistRefresh(
       audit: analyzed.audit,
       domains
     };
-    return { attemptedAt, source: sourceSnapshot(source), snapshot, error: null };
+    return { attemptedAt, source: sourceSnapshot(source), snapshot, error: null, baseHash: previous?.hash || "" };
   } catch (error) {
     return {
       attemptedAt,
@@ -263,6 +303,68 @@ export async function prepareAdultBlocklistRefresh(
   }
 }
 
+interface AdultFeedInput {
+  source: AdultBlocklistSourceSnapshot;
+  attemptedAt: string;
+  previous: string[];
+  feeds: FeedReport[];
+  allowlist: string[];
+  preloadOrder: string[];
+}
+
+// Parsing millions of rows and encoding the index must not stall the enforcement loop.
+let feedWorkerActive = false;
+async function runAdultFeedWorker(input: AdultFeedInput): Promise<AdultBlocklistRefreshPreparation> {
+  if (feedWorkerActive) throw new Error("A blocklist refresh is already running.");
+  feedWorkerActive = true;
+  try {
+    return await new Promise<AdultBlocklistRefreshPreparation>((resolve, reject) => {
+      // Worker threads need a real file path in both signed Mac package layouts.
+      const moduleUrl = import.meta.url.replace("/app.asar/", "/app.asar.unpacked/");
+      const worker = new Worker(new URL("./adultBlocklistFeedWorker.js", moduleUrl), { workerData: input });
+      worker.once("message", resolve);
+      worker.once("error", reject);
+      worker.once("exit", code => reject(new Error(`Blocklist worker exited without a result (${code}).`)));
+    });
+  } finally {
+    feedWorkerActive = false;
+  }
+}
+
+export async function prepareAdultFeedUnion(
+  input: AdultFeedInput, hooks: AdultBlocklistFetchTestHooks = {}
+): Promise<AdultBlocklistRefreshPreparation> {
+  const { mergeAdultFeeds } = await import("./adultBlocklistFeeds.js");
+  const { previous, source, attemptedAt, allowlist } = input;
+  const { domains, reports: feeds, covered } = await mergeAdultFeeds(previous, input.feeds,
+    (url, etag) => fetchSourceResponse(url, hooks, etag));
+  const added = domains.length - previous.length;
+  const result = { source, attemptedAt, added, feeds, error: null };
+  if (!added) return { ...result, snapshot: null };
+  const hash = domainHash(domains);
+  const downloaded = feeds.filter(feed => !feed.error && !feed.unchanged);
+  const candidateLineCount = downloaded.reduce((total, feed) => total + feed.candidates, previous.length);
+  const invalidLineCount = downloaded.reduce((total, feed) => total + feed.rejected, 0);
+  const normalizedLineCount = candidateLineCount - invalidLineCount;
+  const snapshot = {
+    version: SNAPSHOT_VERSION, generatedAt: attemptedAt, domainCount: domains.length, hash, source, domains, feeds,
+    preloadOrder: input.preloadOrder.filter(host => domainCollectionHas(domains, host)),
+    audit: normalizedQualityAudit({
+      candidateLineCount, invalidLineCount, normalizedLineCount,
+      exactDuplicateCount: normalizedLineCount - domains.length - covered,
+      normalizedDomainCount: domains.length + covered,
+      suffixRedundantCount: covered
+    }, domains.length)
+  };
+  const artifact = buildPhoneBlocklistArtifact({
+    domains: allowlist.length ? domains.filter(host => !allowlist.some(rule => hostMatchesDomain(host, rule))) : domains,
+    sourceDomainCount: domains.length + covered, snapshotHash: hash, generatedAt: attemptedAt, source
+  });
+  return { ...result, snapshot, phone: { allowlist: allowlist.join("\n"), artifact } };
+}
+
+const preparedArtifacts = new WeakMap<AdultBlocklistSnapshot, NonNullable<AdultBlocklistRefreshPreparation["phone"]>>();
+
 export async function commitAdultBlocklistRefresh(
   state: VigilState,
   preparation: AdultBlocklistRefreshPreparation,
@@ -271,20 +373,41 @@ export async function commitAdultBlocklistRefresh(
   if (!adultBlocklistSourceMatches(preparation.source, adultBlocklistSource(state))) {
     throw Object.assign(new Error("Adult blocklist source changed while the refresh was in progress."), { status: 409 });
   }
+  if (preparation.baseHash !== undefined && preparation.baseHash !== (loadSelectedAdultBlocklistSnapshotSync(state)?.hash || "")) {
+    throw Object.assign(new Error("Adult blocklist changed during refresh. Retry against the current snapshot."), { status: 409 });
+  }
+  if (preparation.added !== undefined && preparation.snapshot) {
+    const previous = loadSelectedAdultBlocklistSnapshotSync(state)?.domains || [];
+    const next = preparation.snapshot.domains;
+    // Both arrays use the same ASCII order as binary host lookup. Reject even
+    // a single lost entry, including a child now covered by a broader parent.
+    let index = 0;
+    for (const domain of next) {
+      if (domain === previous[index]) index++;
+    }
+    if (index !== previous.length || next.length !== previous.length + preparation.added) {
+      throw new Error("Adult blocklist extension would lose an existing entry.");
+    }
+  }
   state.adultBlocklist.lastAttemptAt = preparation.attemptedAt;
   state.adultBlocklist.lastError = "";
   try {
     if (preparation.error) throw preparation.error;
+    if (preparation.added === 0 && preparation.baseHash) return adultBlocklistSummary(state);
     const snapshot = preparation.snapshot;
     if (!snapshot) throw new Error("Adult blocklist refresh did not produce a snapshot.");
     const snapshotPath = adultBlocklistSnapshotPath(snapshot);
-    (hooks.buildPhoneArtifact || buildPhoneBlocklistArtifact)({
+    const allowlist = normalizeAdultDomainList(state.adultBlocklist.allowlist).join("\n");
+    const prepared = preparation.phone?.allowlist === allowlist && !hooks.buildPhoneArtifact
+      ? preparation.phone.artifact : null;
+    const artifact = prepared || (hooks.buildPhoneArtifact || buildPhoneBlocklistArtifact)({
       domains: activeAdultBlocklistDomains(state, snapshot.domains),
       sourceDomainCount: snapshot.audit?.normalizedDomainCount || snapshot.domains.length,
       snapshotHash: snapshot.hash,
       generatedAt: snapshot.generatedAt,
       source: snapshot.source
     });
+    preparedArtifacts.set(snapshot, { allowlist, artifact });
     const snapshotExisted = await access(snapshotPath).then(() => true, () => false);
     await writeAdultBlocklistSnapshot(snapshot, snapshotPath);
     if (!snapshotExisted) {
@@ -470,6 +593,13 @@ export function adultBlocklistPreloadDomains(state: VigilState, options: { limit
     append(domain);
     if (output.length >= limit) break;
   }
+  // Keep the existing limited browser and supervised-policy slots stable across additions.
+  if (output.length < limit) {
+    for (const domain of snapshot?.preloadOrder || []) {
+      append(domain);
+      if (output.length >= limit) break;
+    }
+  }
   if (output.length < limit) {
     for (const domain of snapshot?.domains || []) {
       append(domain);
@@ -530,6 +660,7 @@ export function adultBlocklistSummary(state: VigilState) {
     sourceDomainCount: snapshot?.audit?.normalizedDomainCount || domainCount,
     activeDomainCount: activeCount,
     qualityAudit: snapshot?.audit || null,
+    feeds: snapshot?.feeds || [],
     preloadLimit: adultBlocklistPreloadLimit(state),
     preloadedDomainCount: adultBlocklistPreloadDomains(state).length,
     hash,
@@ -611,14 +742,18 @@ export async function writeAdultBlocklistPhoneArtifact(
 ): Promise<PhoneBlocklistMetadata> {
   const snapshot = loadSelectedAdultBlocklistSnapshotSync(state);
   if (!snapshot) throw new Error("A current adult blocklist snapshot is required before generating the phone artifact.");
-  const artifact = buildPhoneBlocklistArtifact({
-    domains: activeAdultBlocklistDomains(state, snapshot.domains),
-    sourceDomainCount: snapshot.audit?.normalizedDomainCount || snapshot.domains.length,
-    snapshotHash: snapshot.hash,
-    generatedAt: snapshot.generatedAt,
-    source: snapshot.source
-  });
+  const prepared = preparedArtifacts.get(snapshot);
+  const artifact = prepared && prepared.allowlist === normalizeAdultDomainList(state.adultBlocklist.allowlist).join("\n")
+    ? prepared.artifact
+    : buildPhoneBlocklistArtifact({
+      domains: activeAdultBlocklistDomains(state, snapshot.domains),
+      sourceDomainCount: snapshot.audit?.normalizedDomainCount || snapshot.domains.length,
+      snapshotHash: snapshot.hash,
+      generatedAt: snapshot.generatedAt,
+      source: snapshot.source
+    });
   await writePhoneBlocklistArtifactAtomically(path, artifact);
+  preparedArtifacts.delete(snapshot);
   return artifact.metadata;
 }
 
@@ -752,12 +887,18 @@ function hostMatchesDomain(hostname: string, domain: string): boolean {
 }
 
 async function fetchSourceText(url: string, hooks: AdultBlocklistFetchTestHooks = {}): Promise<string> {
+  return (await fetchSourceResponse(url, hooks)).text || "";
+}
+
+async function fetchSourceResponse(url: string, hooks: AdultBlocklistFetchTestHooks, etag?: string) {
   if (!String(url || "").trim()) throw new Error("Adult blocklist source URL is empty.");
   const timeoutMs = positiveInteger(hooks.timeoutMs, FETCH_TIMEOUT_MS);
   const maxBytes = positiveInteger(hooks.maxBytes, MAX_FETCH_BYTES);
   const maxRedirects = nonNegativeInteger(hooks.maxRedirects, MAX_REDIRECTS);
   const resolveAddresses = hooks.resolve || resolveAdultBlocklistAddresses;
-  const requestHop = hooks.request || requestPinnedAdultBlocklistHop;
+  const validator = etag && /^(?:W\/)?"[!#-~]{1,200}"$/u.test(etag) ? etag : undefined;
+  const requestHop = hooks.request || ((target, address, signal) =>
+    requestPinnedAdultBlocklistHop(target, address, signal, target.href === url ? validator : undefined));
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(new Error("Adult blocklist refresh timed out.")), timeoutMs);
   try {
@@ -765,6 +906,10 @@ async function fetchSourceText(url: string, hooks: AdultBlocklistFetchTestHooks 
     for (let redirectCount = 0; redirectCount <= maxRedirects; redirectCount += 1) {
       const addresses = await safeAdultBlocklistAddresses(currentUrl, resolveAddresses, controller.signal);
       const response = await requestPinnedAddress(currentUrl, addresses, controller.signal, requestHop);
+      if (response.statusCode === 304 && validator && currentUrl.href === url) {
+        response.destroy();
+        return { text: null, etag: validator };
+      }
       if (response.statusCode >= 300 && response.statusCode < 400) {
         const location = firstHeaderValue(response.headers.location);
         response.destroy();
@@ -774,11 +919,14 @@ async function fetchSourceText(url: string, hooks: AdultBlocklistFetchTestHooks 
         currentUrl = new URL(location, currentUrl);
         continue;
       }
-      if (response.statusCode < 200 || response.statusCode >= 300) {
+      if (response.statusCode !== 200) {
         response.destroy();
         throw new Error(`Adult blocklist refresh failed (${response.statusCode}).`);
       }
-      return await pinnedResponseTextWithLimit(response, maxBytes);
+      return {
+        text: await pinnedResponseTextWithLimit(response, maxBytes),
+        etag: currentUrl.href === url ? firstHeaderValue(response.headers.etag) : undefined
+      };
     }
     throw new Error("Adult blocklist refresh exceeded the redirect limit.");
   } finally {
@@ -865,7 +1013,8 @@ async function requestPinnedAddress(
 async function requestPinnedAdultBlocklistHop(
   url: URL,
   address: AdultBlocklistResolvedAddress,
-  signal: AbortSignal
+  signal: AbortSignal,
+  etag?: string
 ): Promise<AdultBlocklistPinnedResponse> {
   const hostname = normalizedUrlHostname(url);
   return await new Promise<AdultBlocklistPinnedResponse>((resolve, reject) => {
@@ -873,9 +1022,11 @@ async function requestPinnedAdultBlocklistHop(
       method: "GET",
       signal,
       lookup: pinnedLookup(address),
+      agent: false,
       rejectUnauthorized: true,
       servername: isIP(hostname) ? undefined : hostname,
       headers: {
+        ...(etag ? { "if-none-match": etag } : {}),
         accept: "text/plain,*/*;q=0.1",
         "user-agent": "Vigil adult-blocklist-refresh"
       }
@@ -1034,6 +1185,10 @@ function loadAdultBlocklistSnapshotSync(path: string): AdultBlocklistSnapshot | 
         license: String(parsed.source?.license || "")
       },
       audit: normalizedQualityAudit(parsed.audit, domains.length),
+      feeds: Array.isArray(parsed.feeds) ? parsed.feeds : [],
+      preloadOrder: Array.isArray(parsed.preloadOrder)
+        ? parsed.preloadOrder.slice(0, ADULT_BLOCKLIST_BROWSER_SITE_RULE_LIMIT).filter(host => domainCollectionHas(domains, host))
+        : [],
       domains
     };
     diskSnapshotCache.set(path, snapshot);
@@ -1156,7 +1311,7 @@ function domainHash(domains: string[]): string {
 }
 
 function uniqueDomains(values: string[]): string[] {
-  return [...new Set(values)].sort((a, b) => a.localeCompare(b));
+  return [...new Set(values)].sort();
 }
 
 function parseIanaTldRegistry(value: string | null): Set<string> | null {

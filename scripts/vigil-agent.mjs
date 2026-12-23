@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { extendAdultBlocklist } from "./update-adult-blocklist.mjs";
 import { readFile } from "node:fs/promises";
 
 const baseUrl = String(process.env.VIGIL_URL || `http://127.0.0.1:${process.env.VIGIL_PORT || 8787}`).replace(/\/$/, "");
@@ -54,7 +55,8 @@ try {
   } else if (command === "update-check") {
     write(await updateStatus(true));
   } else if (command === "update") {
-    write(await runProtectedUpdate(parseUpdateOptions(args)));
+    const result = await runProtectedUpdate(parseUpdateOptions(args));
+    write({ ...result, blocklist: await extendAdultBlocklist(baseUrl) });
   } else if (command === "relaunch") {
     write(await runProtectedRelaunch(parseRelaunchOptions(args)));
   } else if (command === "set") {

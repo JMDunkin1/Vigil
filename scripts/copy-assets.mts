@@ -30,6 +30,7 @@ await copyProjectFile("scripts/mac-build-version.mjs");
 await copyProjectFile("scripts/mac-signing-identity.mjs");
 await copyProjectFile("scripts/release-entitlements.mjs");
 await copyProjectFile("scripts/ios-phone-suite.mjs");
+await copyProjectFile("scripts/update-adult-blocklist.mjs");
 await copyProjectFile("scripts/ios-phone-renewal.mjs");
 await copyProjectFile("scripts/ios-phone-update-cache.mjs");
 await copyProjectFile("scripts/vigil.mjs");

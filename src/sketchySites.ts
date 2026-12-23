@@ -15,15 +15,16 @@ export interface SketchySiteEvidence {
 }
 
 const DAY = 86_400_000;
-const suffixes = new Set<string>();
-const exceptions = new Set<string>();
+const registryRules = { suffixes: new Set<string>(), exceptions: new Set<string>() };
+const hostingRules = { suffixes: new Set<string>(), exceptions: new Set<string>() };
+let currentRules = registryRules;
 for (const line of readFileSync(new URL("../public/sketchy-site-public-suffixes.dat", import.meta.url), "utf8").split("\n")) {
-  if (line.includes("BEGIN PRIVATE DOMAINS")) break;
+  if (line.includes("BEGIN PRIVATE DOMAINS")) currentRules = hostingRules;
   const rule = line.trim();
   if (!rule || rule.startsWith("//")) continue;
   const ascii = domainToASCII(rule.replace(/^!|^\*\./u, ""));
-  if (rule.startsWith("!")) exceptions.add(ascii);
-  else suffixes.add(rule.startsWith("*.") ? `*.${ascii}` : ascii);
+  if (rule.startsWith("!")) currentRules.exceptions.add(ascii);
+  else currentRules.suffixes.add(rule.startsWith("*.") ? `*.${ascii}` : ascii);
 }
 const bootstrap = JSON.parse(readFileSync(new URL("../public/sketchy-site-rdap-bootstrap.json", import.meta.url), "utf8")) as { services: [string[], string[]][] };
 const requests = new Map<string, Promise<RegistrationLookup>>();
@@ -35,14 +36,24 @@ export function registeredDomain(input: string): string {
   try { host = new URL(input.includes("://") ? input : `https://${input}`).hostname; } catch { return ""; }
   host = domainToASCII(host.toLowerCase().replace(/\.$/u, ""));
   if (!host || isIP(host) || host.includes(":")) return "";
+  return registrableAsciiDomain(host);
+}
+
+// Registration evidence uses ICANN rules. Feed imports also exclude shared
+// hosting suffixes (e.g. github.io) while accepting individual hosted sites.
+export function registrableAsciiDomain(host: string, includePrivate = false): string {
   const labels = host.split(".");
   if (labels.some(label => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(label))) return "";
   let suffixLength = 0;
   for (let index = 0; index < labels.length; index++) {
     const suffix = labels.slice(index).join(".");
-    if (exceptions.has(suffix)) { suffixLength = labels.length - index - 1; break; }
-    if (suffixes.has(suffix)) suffixLength = Math.max(suffixLength, labels.length - index);
-    if (index > 0 && suffixes.has(`*.${suffix}`)) suffixLength = Math.max(suffixLength, labels.length - index + 1);
+    if (registryRules.exceptions.has(suffix) || (includePrivate && hostingRules.exceptions.has(suffix))) { suffixLength = labels.length - index - 1; break; }
+    if (registryRules.suffixes.has(suffix) || (includePrivate && hostingRules.suffixes.has(suffix))) {
+      suffixLength = Math.max(suffixLength, labels.length - index);
+    }
+    if (index > 0 && (registryRules.suffixes.has(`*.${suffix}`) || (includePrivate && hostingRules.suffixes.has(`*.${suffix}`)))) {
+      suffixLength = Math.max(suffixLength, labels.length - index + 1);
+    }
   }
   // Unknown TLDs are not guessed to be registrable domains.
   return suffixLength && labels.length > suffixLength ? labels.slice(-suffixLength - 1).join(".") : "";

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { extendAdultBlocklist } from "./update-adult-blocklist.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { execFile, spawn } from "node:child_process";
 import { access, chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -88,11 +89,16 @@ const PHONE_SOURCE_FILES = [
   "scripts/build-ios-social-app.mts",
   "scripts/generate-ios-content-policy.mts",
   "scripts/ios-phone-suite.mjs",
+  "scripts/update-adult-blocklist.mjs",
   "scripts/ios-phone-renewal.mjs",
   "scripts/ios-phone-update-cache.mjs",
   "scripts/ios-notification-signing.mjs",
   "scripts/watch-ios-usb-profile.mjs",
   "src/adultBlocklist.ts",
+  "src/adultBlocklistFeeds.ts",
+  "src/sketchySites.ts",
+  "public/sketchy-site-public-suffixes.dat",
+  "src/adultBlocklistFeedWorker.ts",
   "src/adultBlocklistPhoneArtifact.ts",
   "src/appleContentFilterExceptions.ts",
   "src/contentFilters.ts",
@@ -1167,7 +1173,16 @@ async function updatePhoneTransaction(selectedOptions) {
   if (serverState.state.deviceControls?.ios?.enabled !== true) {
     throw new Error("Vigil's live iPhone policy is unavailable or disabled.");
   }
-  phoneProgress("runtime", "Prepare policy tools");
+  // Renewals must reproduce the signed inputs. Enhanced has a separately
+  // prepared paired URL-filter database that cannot be regenerated here.
+  if (edition === "personal" && !selectedOptions.verifiedSourceFingerprint) {
+    phoneProgress("blocklist", "Check adult blocklist feeds");
+    const report = await extendAdultBlocklist(selectedOptions.server);
+    console.log(report.message);
+    phoneProgress("runtime", "Prepare policy tools", report.message);
+  } else {
+    phoneProgress("runtime", "Prepare policy tools");
+  }
   await buildRuntime();
   const blocklist = await requireReadyPhoneBlocklist("update the phone");
   const urlFilter = edition === "enhanced"

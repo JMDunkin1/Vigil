@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   adultBlocklistSource,
   adultBlocklistSummary,
+  canExtendAdultBlocklist,
   commitAdultBlocklistRefresh,
   finalizeAdultBlocklistSnapshot,
   invalidateAdultBlocklistIfSourceChanged,
@@ -78,18 +79,36 @@ export async function handleAdultBlocklistApiRoute(
     return true;
   }
 
-  if (method === "POST" && path === "/api/adult-blocklist/refresh") {
+  const extend = path === "/api/adult-blocklist/extend";
+  if (method === "POST" && (extend || path === "/api/adult-blocklist/refresh")) {
     try {
-      assertProtectedEditAllowed(state, { kind: "settings" });
+      if (extend) {
+        if (!canExtendAdultBlocklist(state) || !preparedRefresh
+          || (!preparedRefresh.error && (preparedRefresh.baseHash === undefined || preparedRefresh.added === undefined))) {
+          throw Object.assign(new Error("No current additive refresh is available."), { status: 409 });
+        }
+      } else {
+        assertProtectedEditAllowed(state, { kind: "settings" });
+      }
       const summary = preparedRefresh
         ? await commitAdultBlocklistRefresh(state, preparedRefresh)
         : await refreshAdultBlocklist(state);
+      const added = preparedRefresh?.added;
+      const feeds = preparedRefresh?.feeds || [];
+      const skipped = feeds.filter(feed => feed.error).map(feed => feed.id);
+      const report = { added, skipped, checked: feeds.length, domainCount: summary.domainCount, hash: summary.hash };
       addEvent(state, "adult_blocklist_refreshed", {
+        added, skipped,
         sourceId: summary.selectedSourceId,
         domainCount: summary.domainCount,
         activeDomainCount: summary.activeDomainCount,
         hash: summary.shortHash
       });
+      if (added === 0 && extend) {
+        await saveState(state);
+        sendJson(response, 200, { ok: true, ...report });
+        return true;
+      }
       recordIosMdmPolicyQueue?.("adult-blocklist-refresh");
       schedulePolicyEnforcement?.("adult-blocklist-refresh");
       await saveState(state);
@@ -103,7 +122,7 @@ export async function handleAdultBlocklistApiRoute(
         async () => { await reconcileAdultBlocklistDurableEffect(currentState(), descriptor); },
         descriptor
       );
-      sendJson(response, 200, { ok: true, adultBlocklist: summary });
+      sendJson(response, 200, extend ? { ok: true, ...report } : { ok: true, adultBlocklist: summary });
     } catch (error) {
       addEvent(state, "adult_blocklist_refresh_failed", { error: error instanceof Error ? error.message : String(error) });
       await saveState(state);

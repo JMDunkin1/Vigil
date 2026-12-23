@@ -240,6 +240,10 @@ assert.equal(iosSdkSupportsDevice(18.5, "18.6.2"), true);
 assert.equal(iosSdkSupportsDevice(17.5, "18.0"), false);
 assert.equal(iosSdkSupportsDevice(18, "unknown"), true);
 
+assert.match(phoneSuiteSource,
+  /edition === "personal" && !selectedOptions\.verifiedSourceFingerprint[\s\S]*?await extendAdultBlocklist\(selectedOptions\.server\)[\s\S]*?requireReadyPhoneBlocklist\("update the phone"\)[\s\S]*?await implementationFingerprint\(edition\)/u,
+  "interactive Personal updates refresh the blocklist before validating and fingerprinting the release");
+
 const phoneSourceFilesStart = phoneSuiteSource.indexOf("const PHONE_SOURCE_FILES = [");
 const phoneSourceFilesEnd = phoneSuiteSource.indexOf("];", phoneSourceFilesStart);
 assert.match(

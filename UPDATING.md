@@ -106,6 +106,50 @@ in 6.9 seconds. Warm build/signing alone took 3.9 seconds when no Swift changes
 needed recompilation. Cold caches, source edits, network access and Apple's
 verification can add time. All measurements used the normal protected update.
 
+## Automatic adult blocklist refresh
+
+`vigil update mac`, `vigil update phone` (Personal), their normal npm aliases,
+the Mac app's install action and `npm run agent:update:safari` ask the running
+Mac runtime to extend its default blocklist. The Mac terminal command checks
+even when the app is already current. Status checks and unattended signing
+renewals leave the list alone. Older Mac builds need the release containing
+this feature before they can process these requests.
+
+The runtime keeps every previously verified domain, including entries that
+disappear upstream. It adds new hosts once and skips new subdomains already
+covered by a parent. The list matches whole domains and their subdomains.
+Personal rules, exceptions, priority denies and existing browser and phone
+preload slots stay in place. A custom source or pending source change stays
+under manual control.
+
+The terminal report shows how many domains were added and names any skipped
+feeds. A failed download never empties the list. If all feeds fail, Vigil
+keeps the previous snapshot and retries on the next update. To check the
+feeds alone, run `node scripts/update-adult-blocklist.mjs`. Upstream lists
+can include dating, shock or other mixed-content sites. A false positive
+will persist even if the publisher later removes it.
+
+Vigil downloads the following sources directly and normalizes them locally.
+It never sends your blocklist to their publishers.
+
+| Source | Selection |
+| --- | --- |
+| [The Block List Project](https://github.com/blocklistproject/Lists) | Archived original adult hosts list |
+| [ShadowWhisperer](https://github.com/ShadowWhisperer/BlockLists) | Adult |
+| [HaGeZi](https://github.com/hagezi/dns-blocklists#nsfw) | NSFW domains |
+| [StevenBlack](https://github.com/StevenBlack/hosts/tree/master/alternates/porn-only) | Adult-only hosts |
+| [NetAPI](https://netapi.com/list-of-adult-websites/) | Strict adult domains, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
+| [OISD](https://oisd.nl/downloads) | Full NSFW domains |
+| [BigDargon](https://github.com/bigdargon/hostsVN/tree/master/extensions/adult) | Vietnamese adult hosts |
+| [Zach Lagden](https://github.com/zachlagden/Pi-hole-Optimized-Blocklists) | NSFW hosts |
+
+The Personal iPhone edition still uses Apple's supervised BuiltIn filter
+and bounded deny rules. The full index is verified during the update and
+is only bundled with the Enhanced URL Filter. Enhanced deployments require a
+separately matched filter database. A changed index changes the phone release
+fingerprint, so a Mac refresh can require a verified phone update before
+unattended signing renewal.
+
 ## Debugging Vigil Social without a cable
 
 Open **Vigil Social Personal** in Xcode Device Hub with `npm run ios:sim`.

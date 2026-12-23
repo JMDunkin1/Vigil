@@ -1920,6 +1920,19 @@ async function startAppUpdate(appUrl: string): Promise<Record<string, unknown>> 
   publishAppUpdateState(appUrl);
   let responseBase: Record<string, unknown> = {};
   try {
+    if (!settingUp) {
+      // The GUI hands off to the protected replacement and cannot wait for
+      // the new process like the terminal updater can. Refresh before handoff.
+      try {
+        const refresh = await requireRuntime().request({
+          method: "POST", path: "/api/adult-blocklist/extend", body: "{}",
+          headers: { "Content-Type": "application/json", [CONTROL_INTENT_HEADER]: CONTROL_INTENT_VALUE }
+        });
+        if (refresh.status !== 200) console.warn("Adult blocklist refresh unavailable", refresh.status);
+      } catch (error) {
+        console.warn("Could not refresh the adult blocklist.", errorMessage(error));
+      }
+    }
     const result = asRecord(await requestAppUpdate());
     if (requestVersion !== appUpdateRequestVersion) return appUpdateStatePayload();
     responseBase = result || {};
