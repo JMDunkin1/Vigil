@@ -1,12 +1,12 @@
 {
   "schemaVersion": 3,
-  "version": "0.3.318",
-  "build": 321,
+  "version": "0.3.319",
+  "build": 322,
   "sourceFingerprints": {
-    "personal": "0637edf019c165d94b600e54303a0e0be98ff84e2a2251cc270dadbac585cecc",
+    "personal": "0abb403d8e2072b1282446b75a9d74a88e0e9e4b41fa355b7257598673001005",
     "enhanced": "33c130da2542d9371f096f10b7c54e9d19cb3f7fafbbbb750be7b501ec3bd51b"
   },
-  "releasedAt": "2026-12-23T16:48:14.431Z",
+  "releasedAt": "2026-12-23T21:55:53.521Z",
   "apps": {
     "instagram": {
       "version": "0.3.292",
