@@ -146,11 +146,13 @@ final class SocialPreferences: ObservableObject {
     private let defaults: UserDefaults
     private let commitments: SocialCommitmentStore
     private let monotonicNow: () -> TimeInterval
+    private let bootIdentity: String
     private var sleepDeadline: SleepDeadline?
 
     private struct SleepDeadline: Codable {
         var remainingSeconds: TimeInterval
         var startedAt: TimeInterval
+        var boot: String? // Absent on deadlines written before boot tracking.
 
         var isValid: Bool {
             remainingSeconds.isFinite && (0...7 * 24 * 3600).contains(remainingSeconds)
@@ -162,13 +164,6 @@ final class SocialPreferences: ObservableObject {
             // elapsed sleep or use the adjustable wall clock to release access.
             max(0, remainingSeconds - max(0, uptime - startedAt))
         }
-    }
-
-    nonisolated private static func continuousSeconds() -> TimeInterval {
-        var info = mach_timebase_info_data_t()
-        mach_timebase_info(&info)
-        // This clock advances while the device sleeps and ignores date changes.
-        return Double(mach_continuous_time()) * Double(info.numer) / Double(info.denom) / 1_000_000_000
     }
 
     private struct Record: Codable {
@@ -184,7 +179,11 @@ final class SocialPreferences: ObservableObject {
         var postingUntil: Date?
     }
 
-    init(defaults: UserDefaults = .standard, commitmentStorage: SocialCommitmentStorage = KeychainSocialCommitmentStorage(), monotonicNow: @escaping () -> TimeInterval = SocialPreferences.continuousSeconds) {
+    init(defaults: UserDefaults = .standard,
+         commitmentStorage: SocialCommitmentStorage = KeychainSocialCommitmentStorage(),
+         bootIdentity: String = SocialCommitmentStore.Clock.current().boot,
+         monotonicNow: @escaping () -> TimeInterval = { SocialCommitmentStore.Clock.current().seconds }) {
+        self.bootIdentity = bootIdentity
         self.defaults = defaults
         commitments = SocialCommitmentStore(storage: commitmentStorage)
         self.monotonicNow = monotonicNow
@@ -214,13 +213,16 @@ final class SocialPreferences: ObservableObject {
             postingService = service
             postingUntil = record.postingUntil
         }
-        if var deadline = sleepDeadline, monotonicNow() < deadline.startedAt {
-            // Resume the last saved remaining duration after a clock reset.
-            // Unverifiable time while rebooting cannot shorten the pause.
-            deadline.startedAt = monotonicNow()
-            sleepDeadline = deadline
-            sleepUntil = Date().addingTimeInterval(deadline.remainingSeconds)
-            persist()
+        if var deadline = sleepDeadline {
+            let uptime = monotonicNow()
+            // Uptime on a later boot can exceed the old reading. Only subtract
+            // time from the same boot, retaining the legacy reset check.
+            if uptime < deadline.startedAt || (deadline.boot != nil && deadline.boot != bootIdentity) {
+                deadline.startedAt = uptime
+                sleepDeadline = deadline
+                sleepUntil = Date().addingTimeInterval(deadline.remainingSeconds)
+            }
+            checkpointSleep(force: true)
         }
     }
 
@@ -337,7 +339,7 @@ final class SocialPreferences: ObservableObject {
               duration <= 7 * 24 * 60 * 60, uptime.isFinite, uptime >= 0 else { return false }
         if let sleepDeadline, duration < sleepDeadline.remaining(at: uptime) { return false }
         sleepUntil = end
-        sleepDeadline = SleepDeadline(remainingSeconds: duration, startedAt: uptime)
+        sleepDeadline = SleepDeadline(remainingSeconds: duration, startedAt: uptime, boot: bootIdentity)
         persist()
         return true
     }
@@ -358,13 +360,21 @@ final class SocialPreferences: ObservableObject {
         persist()
     }
 
+    // Called by the existing foreground tick and when leaving the app.
+    // Keep rendering read-only and persist an observed expiry immediately.
+    func checkpointSleep(force: Bool = false) {
+        guard let deadline = sleepDeadline else { return }
+        let uptime = monotonicNow()
+        if force || uptime - deadline.startedAt >= 60 || deadline.remaining(at: uptime) == 0 { persist() }
+    }
+
     private func persist() {
         // A damaged restrictions record cannot be replaced by a convenience setting.
         guard !savedScheduleUnreadable else { return }
         if let deadline = sleepDeadline {
             let uptime = monotonicNow()
             let remaining = deadline.remaining(at: uptime)
-            sleepDeadline = remaining > 0 ? SleepDeadline(remainingSeconds: remaining, startedAt: uptime) : nil
+            sleepDeadline = remaining > 0 ? SleepDeadline(remainingSeconds: remaining, startedAt: uptime, boot: bootIdentity) : nil
             if remaining == 0 { sleepUntil = nil }
         }
         let record = Record(startupService: startupService?.rawValue, hapticsEnabled: hapticsEnabled,
@@ -483,17 +493,20 @@ final class SocialCommitmentStore {
         guard !observed.boot.isEmpty, observed.seconds.isFinite, observed.seconds >= 0 else { return }
         let elapsed = next.boot == observed.boot ? max(0, observed.seconds - next.seconds) : 0
         let rebooted = next.boot != observed.boot
-        let hadActive = next.locks.values.contains { ($0.remaining ?? .infinity) > 0 }
+        var expired = false
+        var countingDown = false
         for key in next.locks.keys {
-            if let remaining = next.locks[key]?.remaining { next.locks[key]?.remaining = max(0, remaining - elapsed) }
+            guard let remaining = next.locks[key]?.remaining, remaining > 0 else { continue }
+            let updated = max(0, remaining - elapsed)
+            next.locks[key]?.remaining = updated
+            if updated == 0 { expired = true } else { countingDown = true }
         }
         next.boot = observed.boot
         next.seconds = observed.seconds
         record = next
-        let expired = hadActive && !next.locks.values.contains { ($0.remaining ?? .infinity) > 0 }
         // Continuous time includes sleep and cannot be advanced by changing the date.
         // After a reboot, retain the last saved remaining time conservatively.
-        if rebooted || expired || observed.seconds - savedAt >= 60 {
+        if expired || (countingDown && (rebooted || observed.seconds - savedAt >= 60)) {
             do { try persist(next) } catch { unreadable = true }
         }
     }

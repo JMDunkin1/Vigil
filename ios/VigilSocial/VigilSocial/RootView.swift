@@ -95,6 +95,7 @@ struct SocialContainerView: View {
         }
         .task(id: scenePhase == .active) {
             guard scenePhase == .active else {
+                preferences.checkpointSleep(force: true)
                 container.beginLaunchHandoff()
                 return
             }
@@ -108,6 +109,7 @@ struct SocialContainerView: View {
             SocialNotifications.shared.rescheduleReminders(preferences: preferences)
             while !Task.isCancelled {
                 now = Date()
+                preferences.checkpointSleep()
                 container.enforceRestrictions(at: now)
                 reconcilePostingSession()
                 try? await Task.sleep(for: .seconds(1))

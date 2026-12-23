@@ -71,6 +71,49 @@ final class SocialPreferencesTests: XCTestCase {
         XCTAssertNil(reopened.restriction(for: .youtube, at: now))
     }
 
+    func testRestartDoesNotReviveExpiredScopeWhileAnotherLockContinues() {
+        let storage = CommitmentStorage()
+        let clock = CommitmentClock()
+        let now = Date()
+        let store = SocialCommitmentStore(storage: storage, clock: { clock.value })
+        XCTAssertTrue(store.begin(scope: "all", until: now.addingTimeInterval(20), at: now))
+        XCTAssertTrue(store.begin(scope: "instagram", until: nil, at: now))
+        clock.value.seconds += 20
+        XCTAssertNil(store.restriction(for: .youtube, at: now))
+        clock.value = .init(boot: "new-boot", seconds: 10)
+        let restarted = SocialCommitmentStore(storage: storage, clock: { clock.value })
+        XCTAssertNil(restarted.restriction(for: .youtube, at: now))
+        XCTAssertEqual(restarted.restriction(for: .instagram, at: now)?.permanent, true)
+        storage.failSave = true
+        clock.value.seconds += 120
+        XCTAssertNil(restarted.restriction(for: .youtube, at: now), "No timer needs a periodic write")
+    }
+
+    @MainActor
+    func testSleepUsesSavedRemainderAcrossBootsAndRetiresExpiredDeadline() throws {
+        let suite = "VigilSocialTests.sleep.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var uptime: TimeInterval = 100
+        let now = Date()
+        func reopen(_ boot: String) -> SocialPreferences {
+            SocialPreferences(defaults: defaults, commitmentStorage: CommitmentStorage(),
+                              bootIdentity: boot, monotonicNow: { uptime })
+        }
+        let first = reopen("first")
+        XCTAssertTrue(first.beginSleep(until: now.addingTimeInterval(300), at: now))
+        uptime += 120
+        first.checkpointSleep()
+        uptime = 5000
+        let second = reopen("second")
+        XCTAssertEqual(second.sleepRestriction(at: now)?.until, now.addingTimeInterval(180))
+        uptime += 180
+        second.checkpointSleep()
+        XCTAssertNil(second.sleepUntil)
+        uptime = 1
+        XCTAssertNil(reopen("third").sleepRestriction(at: now))
+    }
+
     func testCorruptOrUnwritableCommitmentRecordBlocksEveryService() {
         let storage = CommitmentStorage()
         storage.data = Data("broken commitment".utf8)
