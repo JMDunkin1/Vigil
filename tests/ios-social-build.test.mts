@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { runInNewContext } from "node:vm";
 import { fileURLToPath } from "node:url";
 import { buildArguments } from "../scripts/build-ios-social-app.mjs";
 import { SIMCTL_LIST_TIMEOUT_MS, selectIosSimulator } from "../scripts/test-ios-social.mjs";
@@ -444,8 +445,20 @@ assert.match(instagramStableAdapterSource,
   /data-vigil-instagram-story-relationship="pending"\]:not\([^\n]+\) \{\s*display: none !important/u,
   "unresolved Stories must not create invisible scrollable gaps");
 assert.match(instagramStableAdapterSource,
-  /home-filter="true"\] :is\(article, \[role="article"\]\)[\s\S]*?const homeCards[\s\S]*?homeCards\(\)\.forEach\(classifyHomeCard\)/u,
-  "both semantic and role-based posts must be concealed before paint and classified on pagination");
+  /home-filter="true"\] :is\(article, \[role="article"\]\)[\s\S]*?const homeCards/u,
+  "both semantic and role-based posts must be concealed before paint");
+// Exercise pagination with more than one card. Passing classifyHomeCard
+// directly to forEach would leak the index into its settleMissingIdentity flag.
+const scans = [...instagramStableAdapterSource.matchAll(/homeCards\(\)\.forEach\([^;]+\);/gu)];
+assert.ok(scans.length, "Home must classify new posts on pagination");
+for (const [scan] of scans) {
+  const classified: unknown[][] = [];
+  runInNewContext(scan, {
+    homeCards: () => ["first", "second"],
+    classifyHomeCard: (...args: unknown[]) => classified.push(args)
+  });
+  assert.deepEqual(classified, [["first"], ["second"]], "classify each post without prematurely settling missing identities");
+}
 assert.match(
   instagramStableAdapterSource,
   /const stagedHomeStoryRelationships[\s\S]*?const flushHomeStoryRelationships[\s\S]*?stagedHomeStoryRelationships\.set\(control, \{ username, relationship \}\)[\s\S]*?flushHomeStoryRelationships\(\)/u,

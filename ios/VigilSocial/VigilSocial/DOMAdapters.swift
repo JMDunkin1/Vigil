@@ -11148,9 +11148,17 @@ enum DOMAdapters {
           }, 400);
         } catch (_) {}
       };
+      // The native Back and refresh controls need the new Direct surface in
+      // the same turn as pushState. Keep DOM reconciliation asynchronous.
+      const reportDirectRoute = () => {
+        const route = instagramRoute();
+        if (route === 'directInbox' || route === 'directThread') reportSurface();
+      };
+      document.addEventListener('__vigilRouteChanged', reportDirectRoute);
       const scheduleRouteCheck = () => {
         const generation = ++routeTransitionGeneration;
         prepareRouteTransition(location.href, true);
+        reportDirectRoute();
         queueMicrotask(() => {
           enforceRoute();
           reconcileFriendsFeed();
@@ -13558,14 +13566,14 @@ enum DOMAdapters {
           // Never run Home's avatar classifier against that destination tree.
           if (instagramRoute() !== 'feed') return;
           const controls = homeStoryControls();
-          homeCards().forEach(classifyHomeCard);
+          homeCards().forEach(card => classifyHomeCard(card));
           controls.forEach(classifyHomeStory);
           flushHomeStoryRelationships();
           reconcileFriendsEmptyState();
           removeStoryPlaceholders();
         }));
         const controls = homeStoryControls();
-        homeCards().forEach(classifyHomeCard);
+        homeCards().forEach(card => classifyHomeCard(card));
         controls.forEach(classifyHomeStory);
         flushHomeStoryRelationships();
         removeStoryPlaceholders();
