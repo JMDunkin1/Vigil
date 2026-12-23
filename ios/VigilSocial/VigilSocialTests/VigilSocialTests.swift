@@ -15302,6 +15302,16 @@ extension VigilSocialTests {
                 <article id="reading"><a href="/friend/">Friend</a><div id="carousel" style="width:300px;overflow-x:auto"><div style="width:900px">Current photo</div></div></article><div id="after"></div>
                 </div></main></body></html>
                 """#)
+            // Give the root UIScrollView a real viewport. An off-window
+            // WKWebView can reset its offset during the first layout commit.
+            let fixtureWindow = UIWindow(frame: webView.frame)
+            fixtureWindow.rootViewController = UIViewController()
+            fixtureWindow.rootViewController?.view.addSubview(webView)
+            fixtureWindow.isHidden = false
+            defer { fixtureWindow.isHidden = true }
+            _ = try await webView.callAsyncJavaScript(
+                "await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))",
+                arguments: [:], in: nil, contentWorld: .page)
             try await waitForJavaScriptCondition("document.getElementById('reading').dataset.vigilInstagramHomeRelationship === 'friend' && typeof releaseSlowFriend === 'function'", in: webView)
             let before = try await webView.evaluateJavaScript("""
                 (()=>{const reading=document.getElementById('reading');
@@ -16632,5 +16642,94 @@ extension VigilSocialTests {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
         XCTAssertFalse(store.instagramSuggestedReelsBlocked, "Only a newly bound trusted document releases the block")
+    }
+}
+
+extension VigilSocialTests {
+    @MainActor
+    func testInstagramMobileStoryInterstitialResumesAtVerifiedPortrait() async throws {
+        let webView = try await instagramRepairFixture(#"""
+          <html><head><script>
+          Object.defineProperty(document,'cookie',{get:()=> 'ds_user_id=100'});
+          const names=['first','second','third'];
+          localStorage.setItem('vigil.instagram.mutual-friendships.v1:100',JSON.stringify(
+            Object.fromEntries(names.map(name=>[name,{mutual:true,checkedAt:Date.now()}]))));
+          const records={'client:root':{xdt_viewer:{__ref:'viewer'},xdt_api__v1__feed__reels_tray:{__ref:'tray'}},
+            viewer:{user:{__ref:'me'}},me:{id:'100',username:'viewer'},
+            tray:{__typename:'XDTMaterialTray',tray:{__refs:names}}};
+          const reels=names.map((username,i)=>({getLinkedRecord:()=>({getValue:key=>({username,pk:String(101+i)})[key]})}));
+          const env={getStore:()=>({getSource:()=>({get:key=>records[key]})}),
+            applyUpdate:u=>u.storeUpdater({get:()=>({getLinkedRecords:()=>reels,setLinkedRecords:()=>{}})}),replaceUpdate(){}};
+          window.require=name=>name==='PolarisRelayEnvironment'?env:null;
+          window.fetch=async()=>({ok:false,status:400});
+          window.opened=[];
+          </script></head><body>
+          <nav><a href="/" onclick="event.preventDefault();history.pushState({},'', '/')">Home</a></nav>
+          <main><div aria-label="Stories" id="tray" style="display:flex;overflow-x:auto"></div></main>
+          <script>
+          for(const name of names){
+            const control=document.createElement('button');
+            control.innerHTML='<img alt="'+name+String.fromCharCode(39)+'s profile picture">'+name;
+            control.onclick=()=>{opened.push(name);history.pushState({},'', '/stories/'+name+'/')};
+            document.querySelector('#tray').append(control);
+          }
+          </script></body></html>
+          """#)
+        try await waitForJavaScriptCondition("document.querySelectorAll('#tray button[data-vigil-instagram-story-relationship=friend]').length===3", in: webView)
+        _ = try await webView.evaluateJavaScript("document.querySelector('#tray button').click()")
+        for name in ["second", "third"] {
+            _ = try await webView.evaluateJavaScript("history.pushState({},'', '/stories/interstitial/999/')")
+            try await waitForJavaScriptCondition("location.pathname === '/stories/\(name)/'", in: webView)
+        }
+        _ = try await webView.evaluateJavaScript("document.querySelector('nav a').click()")
+        try await Task.sleep(for: .milliseconds(450))
+        let result = try await webView.evaluateJavaScript("location.pathname==='/' && opened.join(',')==='first,second,third'") as? Bool
+        XCTAssertEqual(result, true)
+    }
+
+    @MainActor
+    func testInstagramSuggestionsWithMutualPortraitsDoNotBecomeStories() async throws {
+        let webView = try await instagramRepairFixture(#"""
+          <html><head><script>window.fetch=async()=>({ok:false,status:400})</script></head>
+          <body><nav><a href="/viewer/" aria-label="Profile">Profile</a></nav><main>
+          <div role="list"><div role="listitem"><div role="button" id="person">
+            <img alt="account's profile picture"><span>account</span>
+            <img alt="friend's profile picture"></div><div role="button">Follow</div>
+          </div></div></main></body></html>
+          """#)
+        try await waitForJavaScriptCondition("getComputedStyle(document.querySelector('#person')).visibility==='visible' && document.querySelector('#person').dataset.vigilInstagramProfileControl==='true'", in: webView)
+    }
+}
+
+extension VigilSocialTests {
+    @MainActor
+    func testInstagramVirtualFeedRetainsMeasuredBoundaryAcrossHiddenRows() async throws {
+        let webView = try await instagramRepairFixture(#"""
+          <html><head><meta name="viewport" content="width=device-width,initial-scale=1">
+          <style>body{margin:0}article{height:510px;min-height:500px;margin-bottom:10px}</style>
+          <script>
+          sessionStorage.setItem('vigil.instagram.mutual-friendships.v1:session',JSON.stringify({
+            friend:{mutual:true,checkedAt:Date.now()},other:{mutual:false,checkedAt:Date.now()}}));
+          window.fetch=async()=>({ok:false,status:400});
+          </script></head><body><nav><a aria-label="Profile" href="/viewer/">Profile</a></nav><main>
+          <div style="display:flex;flex-direction:column;padding-top:40px;padding-bottom:0">
+            <article><a href="/friend/">First</a></article>
+            <article id="hidden"><a href="/other/">Filtered</a></article>
+            <article><a href="/friend/">Second</a></article>
+            <article data-testid="sponsored"><a href="/other/">Sponsored</a></article>
+            <article><a href="/friend/">Third</a></article>
+            <article><a href="/friend/">Fourth</a></article>
+          </div></main></body></html>
+          """#)
+        try await waitForJavaScriptCondition("document.querySelectorAll('article[data-vigil-instagram-home-relationship=friend]').length === 4", in: webView)
+        let stable = try await webView.evaluateJavaScript(#"""
+          [0,650,1220,370,0].every(y=>{
+            scrollTo(0,y);
+            const rows=[...document.querySelectorAll('article')],rects=rows.map(n=>n.getBoundingClientRect());
+            return [1,3].every(i=>rects[i].height===0 && getComputedStyle(rows[i]).visibility==='hidden'
+              && rects[i].top-rects[i-1].top===520 && rects[i].top===rects[i+1].top);
+          })
+          """#) as? Bool
+        XCTAssertEqual(stable, true, "A hidden row must preserve the preceding visible item's measured height")
     }
 }

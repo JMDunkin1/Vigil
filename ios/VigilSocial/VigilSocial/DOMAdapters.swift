@@ -5514,7 +5514,8 @@ enum DOMAdapters {
         ) {
           display: none !important;
         }
-        [data-vigil-instagram-home-relationship="refreshing"] {
+        [data-vigil-instagram-home-relationship="refreshing"],
+        [data-vigil-instagram-home-relationship="refreshing"] * {
           visibility: hidden !important;
           pointer-events: none !important;
         }
@@ -5550,6 +5551,24 @@ enum DOMAdapters {
         }
         [data-vigil-instagram-story-relationship="refreshing"],
         [data-vigil-instagram-story-relationship="refreshing"] * {
+          visibility: hidden !important;
+          pointer-events: none !important;
+        }
+        html[data-vigil-instagram-home-filter="true"] :is(article, [role="article"])[data-vigil-instagram-virtual-row]:is(
+          [data-vigil-hidden-feature],
+          [data-vigil-instagram-home-relationship]:not([data-vigil-instagram-home-relationship="friend"]):not(
+            [data-vigil-instagram-home-relationship="self"]
+          ):not([data-vigil-instagram-home-relationship="refreshing"])
+        ) {
+          display: block !important;
+          flex: none !important;
+          height: 0 !important;
+          min-height: 0 !important;
+          margin-block: 0 !important;
+          padding-block: 0 !important;
+          border-block: 0 !important;
+          overflow: clip !important;
+          content-visibility: hidden !important;
           visibility: hidden !important;
           pointer-events: none !important;
         }
@@ -5851,7 +5870,9 @@ enum DOMAdapters {
             const cache = new Map();
             let selection = null, timer = 0, suspended = false, cooldown = 0;
             const postCode = path => path.match(/^\/(?:[\w.]+\/)?p\/([\w-]+)\/?$/)?.[1];
-            const foreground = () => {
+            const mounted = new Map();
+            let requested = null;
+            const foreground = (visible = new Map()) => {
               if (document.hidden || suspended) return null;
               const code = postCode(location.pathname);
               if (!code && location.pathname !== '/') return null;
@@ -5872,26 +5893,30 @@ enum DOMAdapters {
                   if (r.width < 180 || r.height < 150 || r.right <= innerWidth / 2 || r.left >= innerWidth / 2) continue;
                   const top = Math.max(0, r.top), bottom = Math.min(innerHeight, r.bottom);
                   const score = bottom - top;
-                  if (score < Math.min(innerHeight, r.height) * .5 || score <= (best?.score || 0)
-                      || !card.contains(document.elementFromPoint(innerWidth / 2, (top + bottom) / 2))) continue;
-                  best = { id, card, score, right: Math.min(innerWidth, r.right), bottom: r.bottom };
+                  if (score <= 0 || !card.contains(document.elementFromPoint(innerWidth / 2, (top + bottom) / 2))) continue;
+                  const photo = { id, card, score, image };
+                  visible.set(card, photo);
+                  if (score >= Math.min(innerHeight, r.height) * .5 && score > (best?.score || 0)) best = photo;
+                  break;
                 }
               }
-              return best;
+              const chosen = requested && visible.get(requested.card);
+              return chosen && chosen.id === requested.id ? chosen : best;
             };
-            const stop = () => {
-              const previous = selection;
-              selection = null;
-              clearTimeout(previous?.load);
-              previous?.abort.abort();
-              if (previous?.audio) {
-                previous.audio.pause();
-                previous.audio.removeAttribute('src');
-                previous.audio.load();
-                previous.audio.remove();
-                previous.button.remove();
-              }
+            const discard = item => {
+              mounted.delete(item.card);
+              if (item === requested) requested = null;
+              if (item === selection) selection = null;
+              clearTimeout(item.load);
+              item.abort.abort();
+              if (!item.audio) return;
+              item.audio.pause();
+              item.audio.removeAttribute('src');
+              item.audio.load();
+              item.audio.remove();
+              item.button.remove();
             };
+            const stop = () => { for (const item of mounted.values()) discard(item); };
             const details = async item => {
               const saved = cache.get(item.id);
               if (saved && saved.until > Date.now()) return saved.clip;
@@ -5931,22 +5956,32 @@ enum DOMAdapters {
               cache.set(item.id, { clip, until: Date.now() + 300000 });
               return clip;
             };
-            const place = (button, photo) => {
-              button.style.left = (photo.right - 50) + 'px';
-              button.style.top = (photo.bottom - 50) + 'px';
+            // The compositor scrolls the post independently of JavaScript.
+            // Position once in post coordinates, outside the sliding track.
+            const place = (button, { card, image }) => {
+              const parent = button.offsetParent || card;
+              const origin = parent.getBoundingClientRect();
+              const bounds = image.getBoundingClientRect();
+              const post = card.getBoundingClientRect();
+              const x = Math.min(post.right, post.left + bounds.width);
+              const left = Math.round(x - origin.left - parent.clientLeft + (parent === document.body ? 0 : parent.scrollLeft) - 50) + 'px';
+              const top = Math.round(bounds.bottom - origin.top - parent.clientTop + (parent === document.body ? 0 : parent.scrollTop) - 50) + 'px';
+              if (button.style.left !== left) button.style.left = left;
+              if (button.style.top !== top) button.style.top = top;
             };
             const attach = (item, clip) => {
-              if (!clip || selection !== item) return;
-              const photo = foreground();
-              if (photo?.id !== item.id || photo.card !== item.card) return;
+              if (!clip || mounted.get(item.card) !== item) return;
+              const visible = new Map();
+              foreground(visible);
+              const photo = visible.get(item.card);
+              if (photo?.id !== item.id) { discard(item); return; }
               const audio = item.audio = document.createElement('audio');
               audio.dataset.vigilPhotoSong = '';
               audio.hidden = true;
               const button = item.button = document.createElement('button');
               button.type = 'button';
               button.dataset.vigilSongButton = '';
-              button.style.cssText = 'position:fixed;z-index:10;border:none;border-radius:50%;background:#111c;color:white;width:36px;height:36px;padding:7px;display:grid;place-items:center';
-              place(button, photo);
+              button.style.cssText = 'position:absolute;z-index:2;border:none;border-radius:50%;background:#111c;color:white;width:36px;height:36px;box-sizing:border-box;padding:7px;display:grid;place-items:center;touch-action:manipulation';
               const render = () => {
                 const quiet = audio.paused || audio.muted;
                 button.setAttribute('aria-label', (quiet ? 'Play song ' : 'Pause song ') + clip.name);
@@ -5961,13 +5996,19 @@ enum DOMAdapters {
               item.play = play;
               button.onclick = event => {
                 event.stopPropagation();
+                if (mounted.get(item.card) !== item) return;
+                const visible = new Map();
+                foreground(visible);
+                if (visible.get(item.card)?.id !== item.id) return;
+                if (selection !== item) selection?.audio?.pause();
+                requested = selection = item;
                 if (!window.__vigilAudioPreferred) { item.paused = false; window.__vigilSetAudioPreference(true); return; }
                 item.paused = !audio.paused;
                 if (item.paused) audio.pause();
                 else { mutedPosts.delete(item.card); play(); }
               };
               for (const type of ['play','pause','volumechange']) audio.addEventListener(type, render);
-              audio.onloadedmetadata = play;
+              audio.onloadedmetadata = () => { item.loaded = true; play(); };
               audio.ontimeupdate = () => {
                 if (!audio.paused && audio.currentTime >= clip.end) audio.currentTime = clip.start;
               };
@@ -5975,22 +6016,42 @@ enum DOMAdapters {
               audio.onerror = () => { if (selection === item) button.setAttribute('aria-label', 'Song unavailable'); };
               render();
               item.card.append(audio, button);
+              place(button, photo);
               audio.src = clip.url;
               audio.preload = 'metadata';
             };
             const update = () => {
               timer = 0;
-              const photo = foreground();
-              if (selection && (selection.id !== photo?.id || selection.card !== photo?.card
-                  || selection.audio && !selection.audio.isConnected)) stop();
+              // A partially visible post still owns its button. Only the
+              // foreground post plays or starts a new metadata request.
+              const visible = new Map();
+              const photo = foreground(visible);
+              for (const item of mounted.values()) {
+                const current = visible.get(item.card);
+                if (current?.id !== item.id || (item.audio && (!item.audio.isConnected || !item.button.isConnected))
+                    || (!item.audio && item.card !== photo?.card)) discard(item);
+                else if (item.button) place(item.button, current);
+              }
+              for (const current of visible.values()) {
+                const cached = cache.get(current.id);
+                if (mounted.has(current.card) || !(cached?.until > Date.now()) || !cached.clip) continue;
+                const item = { ...current, abort: new AbortController() };
+                mounted.set(item.card, item);
+                attach(item, cached.clip);
+              }
+              const next = photo && mounted.get(photo.card);
+              if (selection === next) return;
+              selection?.audio?.pause();
+              selection = next;
               if (!photo) return;
-              if (selection) {
-                if (selection.button) place(selection.button, photo);
+              if (next) {
+                if (next.loaded) next.play();
                 return;
               }
               const item = selection = { ...photo, abort: new AbortController() };
+              mounted.set(item.card, item);
               item.load = setTimeout(() => {
-                if (selection !== item) return;
+                if (selection !== item) { discard(item); return; }
                 details(item).then(clip => attach(item, clip)).catch(() => {});
               }, 400);
             };
@@ -10219,7 +10280,8 @@ enum DOMAdapters {
           ) {
             display: none !important;
           }
-          [data-vigil-instagram-home-relationship="refreshing"] {
+          [data-vigil-instagram-home-relationship="refreshing"],
+          [data-vigil-instagram-home-relationship="refreshing"] * {
             visibility: hidden !important;
             pointer-events: none !important;
           }
@@ -10255,6 +10317,24 @@ enum DOMAdapters {
           }
           [data-vigil-instagram-story-relationship="refreshing"],
           [data-vigil-instagram-story-relationship="refreshing"] * {
+            visibility: hidden !important;
+            pointer-events: none !important;
+          }
+          html[data-vigil-instagram-home-filter="true"] :is(article, [role="article"])[data-vigil-instagram-virtual-row]:is(
+            [data-vigil-hidden-feature],
+            [data-vigil-instagram-home-relationship]:not([data-vigil-instagram-home-relationship="friend"]):not(
+              [data-vigil-instagram-home-relationship="self"]
+            ):not([data-vigil-instagram-home-relationship="refreshing"])
+          ) {
+            display: block !important;
+            flex: none !important;
+            height: 0 !important;
+            min-height: 0 !important;
+            margin-block: 0 !important;
+            padding-block: 0 !important;
+            border-block: 0 !important;
+            overflow: clip !important;
+            content-visibility: hidden !important;
             visibility: hidden !important;
             pointer-events: none !important;
           }
@@ -12049,6 +12129,32 @@ enum DOMAdapters {
         lastSurface = '';
         reportSurface();
       };
+      let emptyPageTimer = 0;
+      const requestedFeedPages = new WeakMap();
+      const requestNextEmptyPage = () => {
+        emptyPageTimer = 0;
+        if (instagramRoute() !== 'feed' || document.hidden || !sameStoryViewer()
+            || document.getElementById(friendsStateID)?.dataset.vigilState !== 'empty') return;
+        // The virtual list waits for a scroll before paginating. A fully
+        // filtered first window has nothing to scroll. Ask the mounted Home
+        // pager once per page, for at most two more pages on this feed.
+        const card = document.querySelector('[data-vigil-instagram-feed-region="closed"] article');
+        if (!card) return;
+        const key = Object.getOwnPropertyNames(card).find(name => name.startsWith('__reactFiber$'));
+        for (let node = key && card[key]; node; node = node.return) {
+          const pager = node.stateNode;
+          const props = pager?.props;
+          if (!(node.type?.displayName || node.type?.name)?.includes('PolarisGenericVirtualFeed.react')
+              || !Array.isArray(props?.items) || !props.hasNextPage || props.isFetching
+              || typeof props.onNextPage !== 'function') continue;
+          const requested = requestedFeedPages.get(pager) || new Set();
+          if (requested.size >= 2 || requested.has(props.items.length)) return;
+          requested.add(props.items.length);
+          requestedFeedPages.set(pager, requested);
+          try { props.onNextPage(); } catch (_) {}
+          return;
+        }
+      };
       const reconcileFriendsEmptyState = () => {
         reconcileHomeFeedRegions();
         if (instagramRoute() !== 'feed') {
@@ -12057,7 +12163,7 @@ enum DOMAdapters {
         }
         const articles = homeCards().filter((card) => !card.hasAttribute('data-vigil-hidden-feature'));
         const hasFriend = articles.some((article) => (
-          ['friend', 'self'].includes(article.dataset.vigilInstagramHomeRelationship)
+          ['friend', 'self', 'refreshing'].includes(article.dataset.vigilInstagramHomeRelationship)
         ));
         const summary = {};
         articles.forEach((article) => {
@@ -12068,12 +12174,19 @@ enum DOMAdapters {
           friendshipDiagnostics.home = summary;
           recordFriendshipDiagnostic('home');
         }
-        if (hasFriend) {
+        // A recycled open stream already reserves its previous height.
+        // Inserting the empty-feed card above it moves the viewport by a
+        // whole post and WebKit may retain that offset after the swap.
+        if (hasFriend || document.querySelector('[data-vigil-instagram-feed-region="refreshing"]')) {
           removeFriendsState();
           return;
         }
         if (document.getElementById(friendsStateID)?.dataset.vigilState !== 'refreshing') {
           renderFriendsState('empty');
+          if (!emptyPageTimer && articles.length && articles.every(card =>
+              ['unavailable', 'other'].includes(card.dataset.vigilInstagramHomeRelationship))) {
+            emptyPageTimer = setTimeout(requestNextEmptyPage, 800);
+          }
         }
       };
       const classifyHomeCard = (article, settleMissingIdentity = false) => withHomeScrollAnchor(() => {
@@ -12086,7 +12199,7 @@ enum DOMAdapters {
           homeCardRefreshTimers.delete(article);
         }
         const stableRelationship = homeCardStableRelationships.get(article);
-        if (!settleMissingIdentity && previousIdentity && username !== previousIdentity
+        if (!settleMissingIdentity && previousIdentity && !username
             && ['friend', 'self'].includes(stableRelationship)) {
           article.dataset.vigilInstagramHomeRelationship = 'refreshing';
           if (!refreshTimer) {
@@ -12162,6 +12275,18 @@ enum DOMAdapters {
       };
       const discoverViewerUsername = () => {
         if (viewerUsername) return viewerUsername;
+        // Mobile Home has an unlabelled profile tab. Only trust the loaded
+        // viewer record if it belongs to this document's signed-in account.
+        if (sameStoryViewer()) {
+          const source = instagramModule('PolarisRelayEnvironment')?.getStore?.()?.getSource?.();
+          const viewer = source?.get('client:root')?.xdt_viewer?.__ref;
+          const user = viewer && source.get(viewer)?.user?.__ref;
+          const account = user && source.get(user);
+          if (String(account?.pk || account?.id) === viewerID) {
+            viewerUsername = validInstagramUsername(account.username);
+            if (viewerUsername) return viewerUsername;
+          }
+        }
         const controls = document.querySelectorAll([
           'nav a[href][aria-label*="profile" i]',
           '[role="navigation"] a[href][aria-label*="profile" i]',
@@ -12334,6 +12459,21 @@ enum DOMAdapters {
           if (friendshipCache.has(name)) owners.delete(name);
         }
         if (!owners.size) return;
+        // Use timeline identities for the same two-way batch check as the
+        // Story tray. A timeline appearance alone never authorizes a post.
+        const source = instagramModule('PolarisRelayEnvironment')?.getStore?.()?.getSource?.();
+        const root = source?.get('client:root');
+        const timeline = Object.keys(root || {}).find(key =>
+          key.startsWith('__PolarisFeedPage__xdt_api__v1__feed__timeline__connection_connection'));
+        const connection = timeline && root[timeline]?.__ref;
+        const linked = ref => ref?.__ref && source.get(ref.__ref);
+        for (const edge of connection && source.get(connection)?.edges?.__refs || []) {
+          const media = linked(linked(source.get(edge)?.node)?.media);
+          const user = linked(media?.user);
+          const name = validInstagramUsername(user?.username);
+          const id = String(user?.pk || '');
+          if (owners.get(name) === '' && /^\d+$/.test(id)) owners.set(name, id);
+        }
         if (!homeFollowLists || Date.now() - homeFollowLists.startedAt >= friendshipCacheTTL) {
           homeFollowLists = { startedAt: Date.now(), followers: newFollowList(), following: newFollowList(), batched: new Map() };
         }
@@ -12484,19 +12624,20 @@ enum DOMAdapters {
             || /\bstor(?:y|ies)\b/i.test(control.getAttribute('aria-label') || '')) return false;
         for (let group = control.parentElement; group; group = group.parentElement) {
           if (group.matches('main, body, nav, article, [role="main"], [role="list"], ul')
-              || group.querySelectorAll('img').length !== 1) break;
+              || group.querySelector('a[href^="/stories/"], [aria-label="Stories" i]')) break;
           if (accountRecommendationGroup(group)) return true;
+          if (group.matches('li, [role="listitem"]')) break;
         }
         return false;
       };
       const isStoryControl = (control) => {
-        if (control.querySelectorAll('img[alt*="profile picture" i]').length > 1) return false;
         if (isProfileControl(control) || isRecommendationPortrait(control)) {
           clearStoryClassification(control);
           control.dataset.vigilInstagramProfileControl = 'true';
           return false;
         }
         delete control.dataset.vigilInstagramProfileControl;
+        if (control.querySelectorAll('img[alt*="profile picture" i]').length > 1) return false;
         if (control.matches('a[href^="/stories/"]') || isOwnStoryControl(control)) return true;
         if (!control.querySelector('img[alt*="profile picture" i]')) return false;
         const label = [control.getAttribute('aria-label'), control.textContent]
@@ -12983,8 +13124,8 @@ enum DOMAdapters {
           storySkipActivation = false;
         }
       };
-      const leaveFilteredStory = () => {
-        cancelStoryContinuation();
+      const leaveFilteredStory = (resume = false) => {
+        if (!resume) cancelStoryContinuation();
         const close = storyViewerControl(['close', 'close story', 'close stories']);
         const home = document.querySelector('nav a[href="/"], a[href="/"]:has(svg[aria-label="Home" i])');
         const source = location.href;
@@ -12994,8 +13135,12 @@ enum DOMAdapters {
         // removed the Story viewer. A cold deep link has no SPA exit to invoke.
         storySkipTimer = setTimeout(() => {
           if (location.href !== source) return;
-          if (home instanceof HTMLElement && home.isConnected) home.click();
-          else {
+          if (home instanceof HTMLElement && home.isConnected) {
+            // This is our own exit, not an explicit user Close. A plain
+            // home.click() would clear the pending continuation in capture.
+            storySkipActivation = true;
+            try { home.click(); } finally { storySkipActivation = false; }
+          } else {
             try { location.replace('/'); } catch (_) {}
           }
         }, close ? 500 : 0);
@@ -13007,6 +13152,17 @@ enum DOMAdapters {
         const current = sequence?.order.indexOf(username) ?? -1;
         const backwards = current >= 0 && current < sequence.order.indexOf(sequence.active);
         const labels = backwards ? ['previous', 'previous story', 'previous photo'] : ['next', 'next story', 'next photo'];
+        const returnToTray = () => {
+          // Mobile has tap zones instead of Next buttons. Pagination can
+          // insert a creator outside the filtered queue after two players.
+          // Return through Instagram's Close and activate a verified portrait.
+          const active = sequence?.active;
+          const resume = active && !backwards && nativeStoryTray && sameStoryViewer()
+            && !window.__vigilInstagramSharedItem?.isPinnedStory()
+            && friendshipCache.get(active) === true && sequence.order.includes(active)
+            && queueStoryContinuation(sequence, active);
+          leaveFilteredStory(resume);
+        };
         const advance = (waitForViewer) => {
           if (location.href !== source) return;
           const control = storyViewerControl(labels);
@@ -13014,12 +13170,12 @@ enum DOMAdapters {
             storySkipTimer = setTimeout(() => advance(false), 150);
             return;
           }
-          if (!control) { leaveFilteredStory(); return; }
+          if (!control) { returnToTray(); return; }
           activateStoryControl(control, backwards);
           // Every actual route reached by Instagram is checked independently.
           // Never construct a creator URL when the native player stalls.
           storySkipTimer = setTimeout(() => {
-            if (location.href === source) leaveFilteredStory();
+            if (location.href === source) returnToTray();
           }, 600);
         };
         advance(true);
@@ -13203,7 +13359,9 @@ enum DOMAdapters {
           }
           if (Date.now() - pending.createdAt < 3000) storyContinuationTimer = setTimeout(activateMounted, 150);
         };
-        activateMounted();
+        // Wait for the Home router commit, even when the retained portrait
+        // is already in the document during the viewer's exit transition.
+        storyContinuationTimer = setTimeout(activateMounted, 80);
       };
       const armStoryContinuation = () => {
         if (window.__vigilInstagramSharedItem?.isPinnedStory()) return;
@@ -13211,6 +13369,9 @@ enum DOMAdapters {
         const saved = readStoryOrder();
         const active = validInstagramUsername(location.pathname.split('/').filter(Boolean)[1]);
         if (!saved || !saved.order.includes(active)) return;
+        queueStoryContinuation(saved, active);
+      };
+      const queueStoryContinuation = (saved, active) => {
         cancelStoryContinuation();
         try {
           sessionStorage.setItem(storyContinuationKey, JSON.stringify({
@@ -13219,6 +13380,7 @@ enum DOMAdapters {
           }));
         } catch (_) { return; }
         storyContinuationTimer = setTimeout(() => { void resumeStoryContinuation(); }, 500);
+        return true;
       };
       document.addEventListener('click', event => {
         if (storySkipActivation) return;
@@ -13258,7 +13420,8 @@ enum DOMAdapters {
         const viewer = discoverViewerUsername();
         if (!viewer || !controls.length) return;
         const saved = readStoryOrder();
-        const order = [...new Set([...(saved?.order || []), ...controls.map(storyAuthor).filter(Boolean)])];
+        const tray = nativeStoryTray && sameStoryViewer() ? nativeStoryTray.owners.map(owner => owner.username) : [];
+        const order = [...new Set([...(tray.length ? tray : saved?.order || []), ...controls.map(storyAuthor).filter(Boolean)])];
         if (!order.length) return;
         if (saved && !saved.active && JSON.stringify(saved.order) === JSON.stringify(order)) return;
         // Keep the original account order, including filtered slots, separately
@@ -13366,6 +13529,14 @@ enum DOMAdapters {
           return;
         }
         const cards = homeCards();
+        for (const card of cards) {
+          // Polaris measures each post from its top to the next sibling's
+          // top. A display:none sibling reports top=0, corrupting the cached
+          // height of the preceding post as it scrolls through the viewport.
+          const track = card.parentElement?.style;
+          const virtual = track?.flexDirection === 'column' && track.paddingTop && track.paddingBottom;
+          card.toggleAttribute('data-vigil-instagram-virtual-row', Boolean(virtual));
+        }
         const protectedControls = [...homeStoryControls(), ...document.querySelectorAll([
           'nav', '[role="navigation"]', 'header', 'footer', '[role="dialog"]', '[aria-modal="true"]',
           '[aria-label="Profile" i]', '[aria-label="Your profile" i]'
@@ -13463,7 +13634,10 @@ enum DOMAdapters {
           return;
         }
         if (verifiedStoryPath === path
-            && document.documentElement.dataset.vigilInstagramStoryGate !== 'pending') return;
+            && document.documentElement.dataset.vigilInstagramStoryGate !== 'pending') {
+          reconcileStoryPanels();
+          return;
+        }
         if (hasKnownStoryAccess(new URL(location.href))) {
           storyAccessGeneration += 1;
           redirectedStoryPath = '';
@@ -13477,6 +13651,16 @@ enum DOMAdapters {
         const username = validInstagramUsername(path.split('/').filter(Boolean)[1]);
         document.documentElement.dataset.vigilInstagramStoryGate = 'pending';
         const generation = ++storyAccessGeneration;
+        const lastAuthor = verifiedStoryPath.split('/')[2];
+        // Do not hold a blank viewer behind a network lookup for an
+        // interstitial injected between two verified Home tray accounts.
+        if (lastAuthor && nativeStoryTray && sameStoryViewer() && lastAuthor === readStoryOrder()?.active
+            && friendshipCache.get(lastAuthor) === true && !window.__vigilInstagramSharedItem?.isPinnedStory()
+            && !nativeStoryTray.owners.some(owner => owner.username === username)) {
+          redirectedStoryPath = path;
+          skipFilteredStory(username);
+          return;
+        }
         const ownUsername = discoverViewerUsername() || await hydrateViewerUsername();
         const mutual = username && username !== ownUsername
           ? await fetchMutualFriendship(username)
@@ -13513,7 +13697,7 @@ enum DOMAdapters {
               // React can reuse the stream shell for Profile while retaining
               // old Home descendants. Conceal those descendants individually
               // so a verified profile branch can release its enclosing shell.
-              [region, ...region.querySelectorAll('*')].forEach(node => {
+              region.querySelectorAll('*').forEach(node => {
                 if (homeFeedRegionMembers.get(region)?.has(node)) node.dataset.vigilInstagramRetainedHome = 'true';
               });
             }
@@ -13561,17 +13745,9 @@ enum DOMAdapters {
         syncNativeStoryTray();
         void verifyHomeFollowLists();
         retryUnavailableFriendships();
-        void hydrateViewerUsername().then(() => withHomeScrollAnchor(() => {
-          // A slow identity request may finish after the user opens Profile.
-          // Never run Home's avatar classifier against that destination tree.
-          if (instagramRoute() !== 'feed') return;
-          const controls = homeStoryControls();
-          homeCards().forEach(card => classifyHomeCard(card));
-          controls.forEach(classifyHomeStory);
-          flushHomeStoryRelationships();
-          reconcileFriendsEmptyState();
-          removeStoryPlaceholders();
-        }));
+        if (!discoverViewerUsername()) void hydrateViewerUsername().then(viewer => {
+          if (viewer && instagramRoute() === 'feed') scheduleScan();
+        });
         const controls = homeStoryControls();
         homeCards().forEach(card => classifyHomeCard(card));
         controls.forEach(classifyHomeStory);

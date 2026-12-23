@@ -117,6 +117,25 @@ for (const mode of ['licensed', 'muted', 'wrong-post', 'untrusted', 'silent', 'l
     ]
   });
 }
+const licensed = scenarios.find(test => test.name === 'Photo post detail playback: licensed');
+scenarios.push({
+  name: 'Home speaker stays on a partially visible post during a scroll reversal',
+  path: '/',
+  html: licensed.html.replace('<body>', `<body style="margin:0"><nav><a aria-label="Profile" href="/viewer/">Profile</a></nav>
+    <script>sessionStorage.setItem('vigil.instagram.mutual-friendships.v1:session',
+      JSON.stringify({friend:{mutual:true,checkedAt:Date.now()}}))</script>`)
+    .replace('<article>', '<main><article style="position:relative"><a href="/friend/">Friend</a>')
+    .replace('</article>', '</article><div style="height:1600px"></div></main>'),
+  steps: [
+    {condition:'plays===1'},
+    {action:`window.speaker=document.querySelector('[data-vigil-song-button]');
+      window.aligned=()=>speaker.isConnected && Math.abs(document.querySelector('img').getBoundingClientRect().bottom
+        -speaker.getBoundingClientRect().bottom-14)<=1;
+      scrollTo(0,250);window.immediate=aligned()`,delay:220,
+      condition:'scrollY===250 && immediate && aligned() && song()?.paused'},
+    {action:'scrollTo(0,0)',delay:220,condition:'aligned() && !song().paused && requests===1'}
+  ]
+});
 const directory = await mkdtemp(join(tmpdir(), 'vigil-instagram-comments-'));
 try {
   await Promise.all([writeFile(join(directory, 'guard.js'), bootstrap + start + guard),
