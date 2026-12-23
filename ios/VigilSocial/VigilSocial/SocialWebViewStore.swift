@@ -487,7 +487,7 @@ final class SocialWebViewStore: NSObject, ObservableObject {
     private var permittedYouTubeVideoFrameCheckTimes: [String: TimeInterval] = [:]
 
     private var managedWebViews: [WKWebView] {
-        Array(webViews.values) + (instagramCallPopup.map { [$0.webView] } ?? [])
+        Array(webViews.values) + (instagramCallPopup?.mediaView.map { [$0] } ?? [])
     }
 
     private static let maximumConcurrentMediaClassifications = 4
@@ -987,7 +987,7 @@ final class SocialWebViewStore: NSObject, ObservableObject {
         let literal = enabled ? "true" : "false"
         webViews[service]?.evaluateJavaScript("window.__vigilSetAudioPreference?.(\(literal));")
         if service == .instagram {
-            instagramCallPopup?.webView.evaluateJavaScript("window.__vigilSetAudioPreference?.(\(literal));")
+            instagramCallPopup?.mediaView?.evaluateJavaScript("window.__vigilSetAudioPreference?.(\(literal));")
         }
     }
 
@@ -1531,6 +1531,16 @@ final class SocialWebViewStore: NSObject, ObservableObject {
             ) else { return }
         }
         switch type {
+        case "instagramCallOptions":
+            guard service == .instagram, frame.isMainFrame,
+                  Self.isCurrentMainDocumentMessage(body["documentID"], currentDocumentID: mainDocumentIDs[service]),
+                  let opener = message.webView, opener === webViews[.instagram],
+                  let thread = Self.instagramDirectThreadURL(opener.url?.absoluteString),
+                  let path = body["path"] as? String, thread.path == URL(string: path)?.path,
+                  InstagramCallPolicy.allowsPopupStart(URL(string: "about:blank")!, from: opener.url) else { return }
+            let configuration = WKWebViewConfiguration()
+            configuration.websiteDataStore = opener.configuration.websiteDataStore
+            _ = makeInstagramCallPopup(configuration: configuration, opener: opener, thread: thread)
         case "instagramSearchOpen":
             guard service == .instagram, frame.isMainFrame,
                   Self.isCurrentMainDocumentMessage(body["documentID"], currentDocumentID: mainDocumentIDs[service]),
@@ -3325,13 +3335,14 @@ extension SocialWebViewStore: WKUIDelegate {
         return nil
     }
 
-    private func makeInstagramCallPopup(configuration: WKWebViewConfiguration, opener: WKWebView) -> WKWebView? {
+    private func makeInstagramCallPopup(configuration: WKWebViewConfiguration, opener: WKWebView,
+                                        thread: URL? = nil) -> WKWebView? {
         guard fixedService == .instagram, instagramCallPopup == nil,
               instagramCallsAllowed, let origin = opener.url?.host?.lowercased(),
               var presenter = opener.window?.rootViewController else { return nil }
         while let presented = presenter.presentedViewController { presenter = presented }
         let popup = InstagramCallPopupController(configuration: configuration, originHost: origin,
-                                               audioEnabled: audioEnabled(for: .instagram))
+                                               audioEnabled: audioEnabled(for: .instagram), thread: thread)
         popup.accessAllowed = { [weak self] in self?.instagramCallsAllowed == true }
         popup.onClose = { [weak self] in
             self?.instagramCallAccessMonitor?.cancel()
@@ -3409,7 +3420,15 @@ extension SocialWebViewStore: WKUIDelegate {
 
 @MainActor
 final class InstagramCallPopupController: UIViewController, WKNavigationDelegate, WKUIDelegate {
-    let webView: WKWebView
+    private(set) var webView: WKWebView
+    private let thread: URL?
+    private var desktopOpener: WKWebView?
+    // The hidden thread should never receive a media resume or audio preference.
+    var mediaView: WKWebView? { webView === desktopOpener ? nil : webView }
+    private let bar = UINavigationBar()
+    private let status = UILabel()
+    private var optionsCheck: Task<Void, Never>?
+    private let audioEnabled: Bool
     private let originHost: String
     var accessAllowed: (() -> Bool)?
     var onClose: (() -> Void)?
@@ -3419,8 +3438,36 @@ final class InstagramCallPopupController: UIViewController, WKNavigationDelegate
     private var resumeMicrophone = false
     private var resumeCamera = false
 
-    init(configuration: WKWebViewConfiguration, originHost: String, audioEnabled: Bool) {
+    init(configuration: WKWebViewConfiguration, originHost: String, audioEnabled: Bool, thread: URL? = nil) {
         self.originHost = originHost
+        self.thread = thread
+        self.audioEnabled = audioEnabled
+        if thread != nil {
+            configuration.defaultWebpagePreferences.preferredContentMode = .desktop
+            configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
+            configuration.allowsAirPlayForMediaPlayback = false
+            configuration.allowsPictureInPictureMediaPlayback = false
+            configuration.userContentController.addUserScript(WKUserScript(source: DOMAdapters.instagramCallOptionsScript,
+                injectionTime: .atDocumentStart, forMainFrameOnly: true))
+            webView = WKWebView(frame: .zero, configuration: configuration)
+            webView.customUserAgent = SnapchatWebCompatibility.desktopSafariUserAgent
+            webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
+            webView.scrollView.isScrollEnabled = false
+            webView.isOpaque = false
+            webView.backgroundColor = .clear
+            webView.alpha = 0
+            desktopOpener = webView
+        } else {
+            webView = Self.callView(configuration, audioEnabled: audioEnabled)
+        }
+        super.init(nibName: nil, bundle: nil)
+        webView.navigationDelegate = self
+        webView.uiDelegate = self
+        modalPresentationStyle = .fullScreen
+        isModalInPresentation = true
+    }
+
+    private static func callView(_ configuration: WKWebViewConfiguration, audioEnabled: Bool) -> WKWebView {
         // Use WebKit's configuration and data store to retain the opener and
         // signed-in session. This confined window has no native message bridge.
         let scripts = WKUserContentController()
@@ -3432,14 +3479,10 @@ final class InstagramCallPopupController: UIViewController, WKNavigationDelegate
         configuration.allowsAirPlayForMediaPlayback = false
         configuration.allowsPictureInPictureMediaPlayback = false
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
-        configuration.defaultWebpagePreferences.preferredContentMode = .mobile
-        webView = WKWebView(frame: .zero, configuration: configuration)
-        super.init(nibName: nil, bundle: nil)
-        webView.navigationDelegate = self
-        webView.uiDelegate = self
-        webView.allowsLinkPreview = false
-        modalPresentationStyle = .fullScreen
-        isModalInPresentation = true
+        configuration.defaultWebpagePreferences.preferredContentMode = .desktop
+        let view = WKWebView(frame: .zero, configuration: configuration)
+        view.customUserAgent = SnapchatWebCompatibility.desktopSafariUserAgent
+        return view
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -3447,23 +3490,89 @@ final class InstagramCallPopupController: UIViewController, WKNavigationDelegate
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
-        let bar = UINavigationBar()
-        let item = UINavigationItem(title: "Instagram call")
-        item.rightBarButtonItem = UIBarButtonItem(title: "End call", style: .plain, target: self, action: #selector(close))
-        bar.items = [item]
-        for child in [bar, webView] { child.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(child) }
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(bar)
         NSLayoutConstraint.activate([
             bar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-            bar.leadingAnchor.constraint(equalTo: view.leadingAnchor), bar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            bar.leadingAnchor.constraint(equalTo: view.leadingAnchor), bar.trailingAnchor.constraint(equalTo: view.trailingAnchor)
+        ])
+        mountWebView()
+        if let thread {
+            status.text = "Checking call options…"
+            status.textAlignment = .center
+            status.numberOfLines = 0
+            status.textColor = .secondaryLabel
+            status.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(status)
+            NSLayoutConstraint.activate([
+                status.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+                status.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 24),
+                status.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -24)
+            ])
+            webView.load(URLRequest(url: thread))
+            optionsCheck = Task { [weak self] in
+                for attempt in 1...80 {
+                    try? await Task.sleep(for: .milliseconds(250))
+                    guard let self, !Task.isCancelled, !self.closing, self.webView === self.desktopOpener else { return }
+                    let ready = try? await self.webView.evaluateJavaScript("""
+                        [...document.querySelectorAll('[data-vigil-dial]')].some(button => {
+                          const r = button.getBoundingClientRect();
+                          return r.width > 0 && button.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+                        })
+                        """)
+                    guard !Task.isCancelled, !self.closing, self.webView === self.desktopOpener else { return }
+                    if ready as? Bool == true {
+                        self.status.isHidden = true
+                        self.webView.alpha = 1
+                        return
+                    }
+                    if attempt == 40 { self.status.text = "Instagram hasn’t offered calls for this chat." }
+                }
+            }
+        }
+    }
+
+    private func mountWebView() {
+        let choosing = webView === desktopOpener
+        let item = UINavigationItem(title: choosing ? "Call options" : "Instagram call")
+        item.rightBarButtonItem = UIBarButtonItem(title: choosing ? "Cancel" : "End call",
+                                                  style: .plain, target: self, action: #selector(close))
+        bar.items = [item]
+        webView.navigationDelegate = self
+        webView.uiDelegate = self
+        webView.allowsLinkPreview = false
+        webView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(webView)
+        NSLayoutConstraint.activate([
             webView.topAnchor.constraint(equalTo: bar.bottomAnchor), webView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             webView.trailingAnchor.constraint(equalTo: view.trailingAnchor), webView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor)
         ])
     }
 
+    func webView(_ opener: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        guard !closing, accessAllowed?() == true, opener === desktopOpener, opener === webView,
+              opener.alpha == 1, opener.url?.path == thread?.path, action.sourceFrame.isMainFrame,
+              action.targetFrame == nil, let url = action.request.url,
+              InstagramCallPolicy.allowsPopupStart(url, from: opener.url) else { return nil }
+        // Keep the desktop opener alive so Instagram can finish initializing its child.
+        opener.isHidden = true
+        webView = Self.callView(configuration, audioEnabled: audioEnabled)
+        mountWebView()
+        return webView
+    }
+
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        guard !closing, accessAllowed?() == true, let url = action.request.url,
-              action.targetFrame?.isMainFrame == true else { decisionHandler(.cancel); return }
+        guard !closing, accessAllowed?() == true, let url = action.request.url else { decisionHandler(.cancel); return }
+        if webView === desktopOpener {
+            let popup = action.targetFrame == nil && action.sourceFrame.isMainFrame
+                && InstagramCallPolicy.allowsPopupStart(url, from: webView.url)
+            let sameThread = action.targetFrame?.isMainFrame == true && url == thread
+            decisionHandler((popup || sameThread) && webView === self.webView ? .allow : .cancel)
+            return
+        }
+        guard action.targetFrame?.isMainFrame == true else { decisionHandler(.cancel); return }
         if !enteredCall && url.absoluteString == "about:blank" { decisionHandler(.allow); return }
         guard InstagramCallPolicy.isCallURL(url), url.host?.lowercased() == originHost else {
             decisionHandler(.cancel); return
@@ -3479,6 +3588,7 @@ final class InstagramCallPopupController: UIViewController, WKNavigationDelegate
     func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
                  initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
                  decisionHandler: @escaping (WKPermissionDecision) -> Void) {
+        guard webView !== desktopOpener, webView === self.webView else { decisionHandler(.deny); return }
         let document = webView.url
         let generation = documentGeneration
         guard !closing, accessAllowed?() == true, frame.isMainFrame,
@@ -3541,6 +3651,13 @@ final class InstagramCallPopupController: UIViewController, WKNavigationDelegate
     @objc func close() {
         guard !closing else { return }
         closing = true
+        optionsCheck?.cancel()
+        if let opener = desktopOpener, opener !== webView {
+            opener.navigationDelegate = nil
+            opener.uiDelegate = nil
+            opener.stopLoading()
+            opener.loadHTMLString("", baseURL: nil)
+        }
         webView.setMicrophoneCaptureState(.none, completionHandler: nil)
         webView.setCameraCaptureState(.none, completionHandler: nil)
         webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)

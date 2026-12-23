@@ -72,7 +72,7 @@ enum DOMAdapters {
             + documentIdentityBootstrap
             + (service == .instagram && ProcessInfo.processInfo.environment["VIGIL_WEB_INSPECT"] == "1"
                 ? "window.__vigilInstagramDiagnostics = true;" : "")
-            + (service == .instagram ? instagramCallingCompatibility + instagramActivityFeedCompatibility + instagramOutgoingUnreadCompatibility + instagramInboxBadgeBootstrap + instagramHeartBadge + instagramReferenceSearchGuard + instagramSharedContentSeed(sharedContentURL) + instagramSingleReelGuard : "")
+            + (service == .instagram ? instagramCallingCompatibility + instagramCallEntry + instagramActivityFeedCompatibility + instagramOutgoingUnreadCompatibility + instagramInboxBadgeBootstrap + instagramHeartBadge + instagramReferenceSearchGuard + instagramSharedContentSeed(sharedContentURL) + instagramSingleReelGuard : "")
             + safetyBootstrap
         )
     }
@@ -169,6 +169,129 @@ enum DOMAdapters {
           ? 'about:blank' : url;
         return open.call(this, initial, ...args);
       };
+    })();
+    """#
+
+    // Mobile Direct omits the call controls. The handset opens an isolated
+    // desktop view of this same thread. Only Meta's own buttons can dial.
+    private static let instagramCallEntry = #"""
+    (() => {
+      if (window !== top || !window.__vigilInstagramCallWindowsInstalled
+          || window.__vigilInstagramCallEntryInstalled) return;
+      window.__vigilInstagramCallEntryInstalled = true;
+      let button, scheduled = false;
+      const thread = () => /^\/direct\/t\/[\w-]+\/?$/.test(location.pathname);
+      const reconcile = () => {
+        scheduled = false;
+        // A cloned header retains markup but loses event listeners.
+        for (const stale of document.querySelectorAll('[data-vigil-call-entry]')) {
+          if (stale !== button) stale.remove();
+        }
+        const info = thread() && document.querySelector('[aria-label="Conversation information"]')
+          ?.closest('button,[role="button"]');
+        const actions = info && info.parentElement;
+        if (!actions || info.closest('[role="dialog"]')
+            || actions.parentElement?.querySelector('[aria-label="Audio call"],[aria-label="Video call"]')) {
+          button?.remove();
+          return;
+        }
+        if (!button) {
+          button = document.createElement('button');
+          button.type = 'button';
+          button.setAttribute('data-vigil-call-entry','');
+          button.setAttribute('aria-label', 'Call options');
+          button.setAttribute('aria-haspopup', 'dialog');
+          button.style.cssText = 'display:grid;place-items:center;width:44px;height:44px;flex:none;' +
+            'background:none;color:var(--ig-primary-text,currentColor);border:0;padding:0;margin-block:-10px;margin-inline-end:4px';
+          button.innerHTML = '<svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M5 2h3l2 5-2.5 2.5a16 16 0 0 0 7 7L17 14l5 2v3a3 3 0 0 1-3 3C10 21 3 14 2 5a3 3 0 0 1 3-3Z"/></svg>';
+          button.addEventListener('click', event => {
+            event.stopPropagation();
+            if (!event.isTrusted || !thread() || !button.isConnected) return;
+            window.webkit.messageHandlers.vigil.postMessage({
+              type:'instagramCallOptions', documentID:window.__vigilDocumentID, path:location.pathname
+            });
+          });
+        }
+        if (button.nextElementSibling !== info) actions.insertBefore(button, info);
+      };
+      const schedule = () => {
+        if (scheduled || (!button?.isConnected && !thread())) return;
+        scheduled = true;
+        requestAnimationFrame(reconcile);
+      };
+      new MutationObserver(schedule).observe(document, {childList:true, subtree:true, attributes:true, attributeFilter:['aria-label']});
+      addEventListener('popstate', schedule);
+      addEventListener('pageshow', schedule);
+      schedule();
+    })();
+    """#
+
+    // Only present actual Instagram actions associated with the conversation
+    // header. Keep the desktop inbox, message contents and navigation hidden.
+    static var instagramCallOptionsScript: String { instagramCallingCompatibility + instagramCallOptions }
+
+    private static let instagramCallOptions = #"""
+    (() => {
+      if (window !== top || !/^\/direct\/t\/[\w-]+\/?$/.test(location.pathname)) return;
+      const path = location.pathname;
+      for (const method of ['pushState','replaceState']) {
+        const original = history[method];
+        history[method] = function(state, title, url) {
+          if (url != null) {
+            const next = new URL(url, location.href);
+            if (next.origin !== location.origin || next.pathname !== path) throw new DOMException('Outside chat','SecurityError');
+          }
+          return original.apply(this, arguments);
+        };
+      }
+      const install = () => {
+        const style = document.createElement('style');
+        style.textContent = `
+          html, body { overflow:hidden !important; background:transparent !important; }
+          html body, html body * { visibility:hidden !important; pointer-events:none !important; }
+          html body [data-vigil-dial] {
+            visibility:visible !important; pointer-events:auto !important;
+            position:fixed !important; top:40vh !important; left:50% !important;
+            transform:translate(-50%,-50%) !important; width:200px !important; height:52px !important;
+            border-radius:16px !important; background:#3659e3 !important; color:white !important;
+            display:flex !important; justify-content:center !important; align-items:center !important;
+            gap:10px !important; padding:0 !important; z-index:2147483647 !important;
+          }
+          html body [data-vigil-dial="Video call"] { top:calc(40vh + 64px) !important; }
+          html body [data-vigil-dial]::after { content:attr(data-vigil-dial); font:600 17px system-ui; }
+          html body [data-vigil-dial] :is(svg,path,line,circle,polyline,rect,polygon) { visibility:visible !important; color:white !important; }
+        `;
+        document.head.append(style);
+        let viewport = document.querySelector('meta[name="viewport"]');
+        if (!viewport) { viewport = document.createElement('meta'); viewport.name = 'viewport'; document.head.append(viewport); }
+        viewport.content = 'width=device-width,initial-scale=1';
+        const reconcile = () => {
+          const info = document.querySelector('[aria-label="Conversation information"]')?.closest('button,[role="button"]');
+          // The info icon may be nested in an extra pressable wrapper.
+          const actions = info?.closest('.x78zum5.x13a6bvl.x1g0dm76') || info?.parentElement?.parentElement;
+          const active = new Map();
+          if (actions && location.pathname === path) {
+            for (const [kind, labels] of [['Audio call',['Audio call','Call']],['Video call',['Video call','Video']]]) {
+              for (const label of labels) {
+                const button = actions.querySelector('[aria-label="' + label + '"]')?.closest('button,[role="button"]');
+                if (!button || button === info || button.matches(':disabled,[aria-disabled="true"]')) continue;
+                active.set(button,kind);
+                break;
+              }
+            }
+          }
+          for (const old of document.querySelectorAll('[data-vigil-dial]')) {
+            if (!active.has(old)) old.removeAttribute('data-vigil-dial');
+          }
+          for (const [button, kind] of active) button.setAttribute('data-vigil-dial',kind);
+        };
+        new MutationObserver(reconcile).observe(document, {
+          childList:true,subtree:true,attributes:true,attributeFilter:['aria-disabled','aria-label','disabled']
+        });
+        reconcile();
+      };
+      if (document.head) install();
+      else document.addEventListener('DOMContentLoaded',install,{once:true});
     })();
     """#
 

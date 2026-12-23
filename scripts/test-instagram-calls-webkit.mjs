@@ -59,8 +59,33 @@ try {
       condition:'fixtureNavigationRejected===8 && location.pathname==="/call/" && !fixtureLoopback.media.paused'},
     {action:'fixtureStopLoopback()',condition:'fixtureLoopback.context.state==="closed"'}
   ]}];
+  const header = '<div id="actions" style="display:flex"><div style="display:flex"><div role="button" id="info"><svg aria-label="Conversation information"></svg></div></div></div>';
+  const thread = 'https://www.instagram.com/direct/t/fixture/';
+  scenarios.push({name:'instagram-mobile-call-entry',baseURL:thread,html:header,steps:[
+    {condition:`document.querySelectorAll('[aria-label="Call options"]').length===1`},
+    {action:'info.parentElement.replaceWith(info.parentElement.cloneNode(true))',
+      condition:`document.querySelectorAll('[aria-label="Call options"]').length===1`},
+    {action:`history.pushState({},'','/direct/inbox/');dispatchEvent(new PopStateEvent('popstate'))`,
+      condition:`!document.querySelector('[aria-label="Call options"]')`},
+    {action:`history.pushState({},'','/direct/t/other/'); actions.insertAdjacentHTML('afterbegin','<button aria-label="Audio call"></button>')`,
+      condition:`!document.querySelector('[aria-label="Call options"]')`}
+  ]});
+  scenarios.push({name:'instagram-desktop-call-options',baseURL:thread+'?desktop',html:
+    '<button id="outside" aria-label="Video">Unrelated</button>'+header,steps:[
+    {condition:`getComputedStyle(outside).visibility==='hidden' && !document.querySelector('[data-vigil-dial]')`},
+    {action:`window.activated=0;actions.insertAdjacentHTML('afterbegin','<div><button id="audio" onclick="activated++"><svg aria-label="Audio call"></svg></button><button id="video" aria-label="Video call"></button></div>')`,
+      condition:`document.querySelectorAll('[data-vigil-dial]').length===2 && activated===0 &&
+        [audio,video].every(b=>{const r=b.getBoundingClientRect();return document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===b})`},
+    {action:`video.disabled=true`,condition:`activated===0&&!video.hasAttribute('data-vigil-dial')`},
+    {action:`try{history.pushState({},'','/explore/')}catch{};info.remove()`,
+      condition:`location.pathname==='/direct/t/fixture/'&&!document.querySelector('[data-vigil-dial]')`}
+  ]});
+  const entry = raw(source,'instagramCallingCompatibility') + raw(source,'instagramCallEntry');
+  const options = raw(source,'instagramCallOptions');
+  assert.ok(entry && options);
+  const script = `if(location.pathname.startsWith('/direct/')) {if(location.search==='?desktop'){${options}}else{${entry}}}else{${prelude}}`;
   await Promise.all([
-    writeFile(join(directory,'prelude.js'),prelude), writeFile(join(directory,'adapter.js'),''),
+    writeFile(join(directory,'prelude.js'),script), writeFile(join(directory,'adapter.js'),''),
     writeFile(join(directory,'scenarios.json'),JSON.stringify(scenarios))
   ]);
   const binary = join(directory,'instagram-calls-test');
