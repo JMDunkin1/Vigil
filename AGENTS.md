@@ -13,7 +13,7 @@ Help develop and update Vigil without weakening its restrictions. Never terminat
 
 ## Reproducing Vigil Social bugs
 
-Use `npm run ios:sim` to resume **Vigil Social Personal** in Xcode Device Hub. This dedicated simulator can contain real signed-in accounts. Never erase it, uninstall the app, copy credentials, or use it for destructive fixtures. Use `npm run ios:sim -- update` to rebuild in place and check both Safari extensions. Simulator results cannot certify phone supervision, policy, or hardware behavior.
+Use `npm run ios:sim` to resume **Vigil Social Personal** in Xcode Device Hub. This dedicated simulator can contain real signed-in accounts. Never erase it, uninstall the app, or use it for destructive fixtures. Use `npm run ios:sim -- update` to rebuild in place and check both Safari extensions. Simulator results cannot certify phone supervision, policy, or hardware behavior.
 
 For a requested visual reproduction, use Device Hub to interact with the relevant screen. See [the simulator guide](UPDATING.md#debugging-vigil-social-without-a-cable) for direct service launches, live preview, and timed recording. Keep capture off during login and verification, avoid unrelated private content, and use the physical phone for capture only when requested.
 
