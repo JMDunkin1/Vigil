@@ -11264,7 +11264,12 @@ enum DOMAdapters {
         '[role="link"]',
         '[tabindex]:not([tabindex="-1"])'
       ].join(', ');
+      // Call options require WebKit's trusted click. Exclude the whole
+      // handset (including SVG hits) from synthetic activation and from
+      // the nearby-click suppression left by a previous message tap.
+      const isCallEntry = target => target instanceof Element && !!target.closest('[data-vigil-call-entry]');
       const directActivationTarget = (target) => {
+        if (isCallEntry(target)) return null;
         if (postPhotoPinch || performance.now() < postPhotoPinchRelease) return null;
         const route = instagramRoute();
         if (route !== 'directInbox' && route !== 'directThread') return null;
@@ -11441,7 +11446,7 @@ enum DOMAdapters {
         if (suppressedDirectClick && performance.now() > suppressedDirectClick.until) {
           suppressedDirectClick = null;
         }
-        if (suppressedDirectClick && !directProgrammaticActivation) {
+        if (suppressedDirectClick && !directProgrammaticActivation && !isCallEntry(event.target)) {
           const target = event.target instanceof Element ? event.target : null;
           const activation = suppressedDirectClick.activation;
           const atReleasedPoint = event instanceof MouseEvent

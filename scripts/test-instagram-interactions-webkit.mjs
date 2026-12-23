@@ -28,6 +28,36 @@ const scenarios = modes.map(mode => ({name: `Interaction boundary: ${mode}`, htm
   {condition: 'fixtureVerify()'},
   {action: 'fixtureFinish()', condition: 'fixtureReleased()'}
 ]}));
+if (!process.argv[3] || process.argv[3] === 'direct-native-touch') {
+  // Inert local targets only. This fixture loads the Direct gesture handler
+  // without the call entry script, a native call bridge or any chat session.
+  scenarios.push({name: 'Direct preserves native header touches and still activates message rows once',
+    path: '/direct/t/fixture/',
+    html: `<main><div role="button" id="row">Message</div>
+      <div role="button" data-vigil-call-entry><svg><path id="icon"/></svg></div></main>
+      <script>
+        window.rowCount = 0;
+        window.headerCount = 0;
+        const row = document.getElementById('row'), icon = document.getElementById('icon');
+        row.addEventListener('click', () => rowCount++);
+        icon.parentElement.parentElement.addEventListener('click', () => headerCount++);
+        function release(target) {
+          const init = {bubbles:true,cancelable:true,pointerId:1,pointerType:'touch',isPrimary:true,clientX:44,clientY:30};
+          target.dispatchEvent(new PointerEvent('pointerdown',init));
+          return target.dispatchEvent(new PointerEvent('pointerup',init));
+        }
+        function compatibilityClick(target) {
+          return target.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,clientX:44,clientY:30}));
+        }
+      </script>`,
+    steps: [
+      {action:'window.nativeRelease=release(icon)',condition:'nativeRelease && headerCount===0'},
+      {action:'window.nativeClick=compatibilityClick(icon)',condition:'nativeClick && headerCount===1'},
+      {action:'release(row)',condition:'rowCount===1'},
+      {action:'release(icon);window.nearbyClick=compatibilityClick(icon)',condition:'nearbyClick && headerCount===2'},
+      {action:'window.duplicate=compatibilityClick(row)',condition:'!duplicate && rowCount===1'}
+    ]});
+}
 if (!process.argv[3] || process.argv[3] === 'profile-gestures') {
   scenarios.push({name: 'Profile taps reach Stories and stationary holds enlarge the portrait', path: '/sam/',
     html: `<main><header><a id="story" href="/stories/sam/"><img id="avatar" alt="sam's profile picture"
