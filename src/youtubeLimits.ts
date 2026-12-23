@@ -61,9 +61,25 @@ function localDay(now: Date, timezone: string): string {
   }
   return dayFormatter.formatter.format(now);
 }
+// Video IDs are data keys, including the valid eleven-character "constructor".
+export function playedMilliseconds(day: YouTubeDay, id: string): number {
+  return Object.hasOwn(day.played, id) ? day.played[id] : 0;
+}
+
+export function isPlayedSlotLocked(day: YouTubeDay, id: string): boolean {
+  return playedMilliseconds(day, id) > 15_000;
+}
+
+// New and renewed playback reservations share the same local-midnight bound.
+function leaseLifetime(day: YouTubeDay, now: Date): number {
+  let lifetime = LEASE_LIFETIME_MS;
+  while (lifetime > 0 && localDay(new Date(now.getTime() + lifetime), day.timezone) > day.day) lifetime -= 100;
+  return lifetime;
+}
+
 function charge(day: YouTubeDay, id: string, milliseconds: number): void {
-  day.played[id] = (day.played[id] || 0) + milliseconds;
-  for (const slot of day.slots) if (slot?.videoId === id && day.played[id] > 15_000) slot.locked = true;
+  day.played[id] = playedMilliseconds(day, id) + milliseconds;
+  for (const slot of day.slots) if (slot?.videoId === id && isPlayedSlotLocked(day, id)) slot.locked = true;
   const base = Math.min(milliseconds, Math.max(0, YOUTUBE_BASE_MS - day.usedMs));
   day.usedMs += base;
   if (day.usedMs >= YOUTUBE_BASE_MS && day.grace.status === "unused") {
@@ -150,7 +166,7 @@ export function youtubeAction(state: VigilState, input: YouTubeRequest, now = ne
         if (previous.has(id)) continue;
         const index = day.slots.indexOf(null);
         if (index < 0 || day.watchLaterOverflow) { day.watchLaterOverflow = true; continue; }
-        day.slots[index] = { videoId: id, title: titles.get(id) || id, locked: (day.played[id] || 0) > 15_000, removed: false };
+        day.slots[index] = { videoId: id, title: titles.get(id) || id, locked: isPlayedSlotLocked(day, id), removed: false };
       }
       for (const card of input.cards) {
         if (card.watchStatus === "watched" && day.slots.some(slot => slot?.videoId === card.videoId)
@@ -185,7 +201,7 @@ export function youtubeAction(state: VigilState, input: YouTubeRequest, now = ne
       }
       if (index < 0) return result(false, day.slots.every((item) => item?.locked) ? YOUTUBE_USED : YOUTUBE_FULL);
       day.slots[index] = { videoId: id, title: String(input.title || id).slice(0, 200),
-        locked: (day.played[id] || 0) > 15_000, removed: false,
+        locked: isPlayedSlotLocked(day, id), removed: false,
         ...(day.completedIds?.includes(id) ? { completed: true } : {}) };
       return result();
     }
@@ -233,8 +249,7 @@ export function youtubeAction(state: VigilState, input: YouTubeRequest, now = ne
         const remaining = day.usedMs < YOUTUBE_BASE_MS ? YOUTUBE_BASE_MS - day.usedMs : YOUTUBE_GRACE_MS - day.grace.usedMs;
         // Retain ownership and the same authorization identity during renewal.
         // The client can use its already reserved tail while this is in flight.
-        let lifetime = LEASE_LIFETIME_MS;
-        while (lifetime > 0 && localDay(new Date(now.getTime() + lifetime), timezone) > day.day) lifetime -= 100;
+        const lifetime = leaseLifetime(day, now);
         lease.milliseconds = Math.max(lease.milliseconds, elapsed + Math.min(YOUTUBE_SEGMENT_MS, remaining, lifetime));
         lease.expiresAt = now.getTime() + lifetime;
         return result(true, "", { ...lease });
@@ -258,9 +273,7 @@ export function youtubeAction(state: VigilState, input: YouTubeRequest, now = ne
       if (day.lease) return result(false, "Pause playback in the other tab or device first.");
       const remaining = day.usedMs < YOUTUBE_BASE_MS ? YOUTUBE_BASE_MS - day.usedMs : YOUTUBE_GRACE_MS - day.grace.usedMs;
       if (remaining <= 0) return result(false, YOUTUBE_TIME);
-      // Bound authorization at midnight, including DST transitions.
-      let untilMidnight = LEASE_LIFETIME_MS;
-      while (untilMidnight > 0 && localDay(new Date(now.getTime() + untilMidnight), timezone) > day.day) untilMidnight -= 100;
+      const untilMidnight = leaseLifetime(day, now);
       if (untilMidnight <= 0) return result(false, "A new day is starting. Save for today to continue.");
       const lease = { id: randomUUID(), client, videoId: id, milliseconds: Math.min(YOUTUBE_SEGMENT_MS, remaining, untilMidnight), settledMs: 0, expiresAt: now.getTime() + untilMidnight };
       day.lease = lease;

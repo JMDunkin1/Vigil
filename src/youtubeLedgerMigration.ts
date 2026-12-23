@@ -1,4 +1,4 @@
-import { youtubeAction, YOUTUBE_BASE_MS, YOUTUBE_GRACE_MS } from "./youtubeLimits.js";
+import { isPlayedSlotLocked, playedMilliseconds, youtubeAction, YOUTUBE_BASE_MS, YOUTUBE_GRACE_MS } from "./youtubeLimits.js";
 import { validateYouTubeLedgerSeed } from "./youtubeSharedWorker.js";
 import type { YouTubeDay, YouTubeSlot } from "./youtubeLimits.js";
 import type { VigilState } from "./types.js";
@@ -36,11 +36,14 @@ export function mergeYouTubeLedgers(sources: YouTubeMigrationSources, now = new 
   }
   day.watchLaterOverflow = normalized.some(ledger => ledger.watchLaterOverflow);
   day.played = {}; day.external = []; day.feeds = {}; day.lease = null;
+  // Watched thumbnails can outlive a removed slot, or never have had one.
+  const completed = new Set(normalized.flatMap(ledger => ledger.completedIds || []));
+  if (completed.size) day.completedIds = [...completed];
   const slots = new Map<string, YouTubeSlot>();
   let used = 0;
   for (const ledger of normalized) {
     used += ledger.usedMs + ledger.grace.usedMs;
-    for (const [id, time] of Object.entries(ledger.played)) day.played[id] = (day.played[id] || 0) + time;
+    for (const [id, time] of Object.entries(ledger.played)) day.played[id] = playedMilliseconds(day, id) + time;
     for (const id of ledger.external) if (!day.external.includes(id)) day.external.push(id);
     for (const slot of ledger.slots) if (slot) {
       const existing = slots.get(slot.videoId);
@@ -50,7 +53,10 @@ export function mergeYouTubeLedgers(sources: YouTubeMigrationSources, now = new 
   }
   const overflow = slots.size > 4;
   const selected = [...slots.values()].sort((a,b) => Number(b.locked) - Number(a.locked)).slice(0,4);
-  for (const slot of selected) slot.locked ||= overflow || day.played[slot.videoId] > 15_000;
+  for (const slot of selected) {
+    slot.locked ||= overflow || isPlayedSlotLocked(day, slot.videoId);
+    if (completed.has(slot.videoId)) slot.completed = true;
+  }
   day.slots = Array.from({length:4}, (_,index) => selected[index] || null);
   day.usedMs = Math.min(YOUTUBE_BASE_MS, used);
   // There is no reliable single grace video when combining independent clocks.

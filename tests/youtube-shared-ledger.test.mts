@@ -114,3 +114,19 @@ test('migration preserves completion when any source finished the same saved vid
   (invalid.youtubeLimits.slots[0] as unknown as Record<string, unknown>).completed = 'yes';
   assert.throws(() => validateYouTubeLedgerSeed(invalid));
 });
+
+test('migration keeps watched history even for unsaved, cross-device and overflow videos', () => {
+  const now = new Date(2026, 9, 11, 12);
+  const state = defaultState();
+  const { day } = youtubeAction(state, { action: 'status' }, now);
+  const mobile = structuredClone(state);
+  youtubeAction(mobile, { action: 'watched-thumbnails', day, videoIds: ids.slice(0, 6) }, now);
+  for (const videoId of ids.slice(0, 4)) youtubeAction(state, { action: 'save', videoId }, now);
+  youtubeAction(mobile, { action: 'save', videoId: ids[4] }, now);
+  const mac = { youtubeLimits: state.youtubeLimits! };
+  const phone = { youtubeLimits: mobile.youtubeLimits! };
+  const { seed } = mergeYouTubeLedgers({ mac, 'ios-app': phone, 'ios-safari': phone }, now);
+  assert.deepEqual(seed.youtubeLimits.completedIds, ids.slice(0, 6));
+  assert.ok(seed.youtubeLimits.slots.every(slot => slot?.completed));
+  assert.equal(mac.youtubeLimits.completedIds, undefined);
+});

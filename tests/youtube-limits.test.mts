@@ -247,3 +247,12 @@ test('watched status survives reload and replay still requires ordinary access',
   assert.equal(youtubeAction(state, { action: 'external', videoId: ids[0] }, tomorrow).ok, true);
   assert.equal(youtubeAction(state, { action: 'start', videoId: ids[0], client: 'new-tab' }, tomorrow).ok, true);
 });
+
+test("video IDs matching inherited names retain numeric playback and lock like any other slot", () => {
+  const { act, play, state } = setup();
+  const videoId = "constructor";
+  assert.equal(act({ action: "save", videoId }).ok, true);
+  play(videoId, 15_001);
+  assert.equal(state.youtubeLimits!.played[videoId], 15_001);
+  assert.equal(act({ action: "status" }).slots[0]?.locked, true);
+});
