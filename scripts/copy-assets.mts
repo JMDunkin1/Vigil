@@ -46,9 +46,16 @@ const brandIcon = (await readFile(join(projectRoot, "extension/icons/icon-128.pn
 const diagnosticHelpers = (await readFile(join(runtimeRoot, "src/blockPageDiagnostics.js"), "utf8")).replace(/^export /gmu, "");
 const legacyProtectionCss = `${PROTECTION_PAGE_CSS}\n.brand-mark { background-image: url("data:image/png;base64,${brandIcon}"); }`;
 const fmhySnapshot = JSON.stringify(JSON.parse(await readFile(join(runtimeRoot, "src/fmhyHosts.json"), "utf8")));
+const animeHostsSnapshot = JSON.stringify(JSON.parse(await readFile(join(runtimeRoot, "src/fmhyAnimeHosts.json"), "utf8")));
+const animeData = JSON.parse(await readFile(join(runtimeRoot, "src/animeIndex.json"), "utf8"));
+// Most frames never visit an anime catalog. Split the packed index on first use only.
+const animeSnapshot = `{ date: ${JSON.stringify(animeData.date)}, get keys() { return ${JSON.stringify(animeData.keys.join(" "))}.split(" "); } }`;
+const animeSource = (await readFile(join(runtimeRoot, "src/animeCatalog.js"), "utf8")).replace(/^export /gmu, "");
 const explicitMedia = (await readFile(join(runtimeRoot, "src/explicitMediaContext.js"), "utf8")).replace(/^export /gmu, "");
 const searchMatchers = "\n" + (await readFile(join(runtimeRoot, "src/searchQueryContext.js"), "utf8")).replace(/^export /gmu, "")
   + "\nconst fmhyHosts = " + fmhySnapshot + ";\n"
+  + animeSource.split("// Background only")[0]
+  + `\nconst fmhyAnimeHosts = ${animeHostsSnapshot};\nconst animeIndex = ${animeSnapshot};\n`
   + (await readFile(join(runtimeRoot, "src/contextualExplicitSearch.js"), "utf8"))
     .replace(/^import .*$/gmu, "").replace(/^export /gmu, "");
 const sharedSearchContext = explicitMedia + searchMatchers;
@@ -73,7 +80,14 @@ await cp(join(runtimeRoot, "extension/blocked-navigation.js"), join(projectRoot,
 const searchBreakBackground = await readFile(join(runtimeRoot, "extension/search-break-background.js"), "utf8");
 const searchBreakSafariPath = join(projectRoot, "ios/VigilSocial/VigilYouTubeInteractionExtension/Resources/youtube-background.js");
 const directorySource = (await readFile(join(runtimeRoot, "src/fmhyDirectory.js"), "utf8")).replace(/^export /gmu, "");
-const directorySection = `// BEGIN GENERATED FMHY DIRECTORY\n(() => {\n${directorySource}\ninstallFmhyRefresh(browser, ${fmhySnapshot});\n})();\n// END GENERATED FMHY DIRECTORY`;
+const directoryScript = (api: string) => `(() => {\n${directorySource}\n${animeSource}\nif (${api}.storage?.local && ${api}.webNavigation?.onBeforeNavigate) {
+  installFmhyRefresh(${api}, ${fmhySnapshot}, ${animeHostsSnapshot});
+  installAnimeRefresh(${api}, ${animeSnapshot});
+}
+})();`;
+const directorySection = `// BEGIN GENERATED FMHY DIRECTORY\n${directoryScript("browser")}\n// END GENERATED FMHY DIRECTORY`;
+const chromeBackground = join(runtimeRoot, "extension/background.js");
+await writeFile(chromeBackground, await readFile(chromeBackground, "utf8") + "\n" + directoryScript("chrome") + "\n");
 const searchBreakSafariSource = (await readFile(searchBreakSafariPath, "utf8")).replace(
   /\/\/ BEGIN GENERATED FMHY DIRECTORY[\s\S]*?\/\/ END GENERATED FMHY DIRECTORY/u, () => directorySection);
 const searchBreakSection = `// BEGIN GENERATED SEARCH BREAK\n${searchBreakBackground}// END GENERATED SEARCH BREAK`;

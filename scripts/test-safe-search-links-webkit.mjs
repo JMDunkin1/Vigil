@@ -10,6 +10,7 @@ const execute = promisify(execFile);
 const root = resolve(import.meta.dirname, '..');
 const directory = await mkdtemp(join(tmpdir(), 'vigil-safe-search-links-'));
 const otherServices = [
+  ['https://sites.google.com/view/jane-example/home', 'Google Sites'],
   ['https://pixeldrain.com/u/fixture', 'PixelDrain'],
   ['https://files.catbox.moe/fixture.mp4', 'Catbox'],
   ['https://litterbox.catbox.moe/fixture.mp4', 'catbox.moe'],
@@ -37,6 +38,9 @@ const html = `<!doctype html><meta charset="utf-8"><title>Jane Example - Google 
 <form role="search"><input name="q" value="Jane Example"></form><main id="search">
 <div id="topstuff"></div><div id="rso">
 ${otherServiceCards}
+<div class="MjjYud" id="sites-opaque"><a href="https://www.google.com/url?opaque=abc"><h3>New page</h3></a><cite>sites.google.com › view</cite><p>1 day ago</p></div>
+<div class="MjjYud" id="sites-wrapper"><a href="https://images.google.com/imgres?imgrefurl=https%3A%2F%2Fsites.google.com%2Fsite%2Fnotes"><h3>Page</h3></a></div>
+<div class="MjjYud" id="sites-ordinary"><a href="https://sites.google.com.example.org/view/jane-example"><h3>Classroom</h3></a></div>
 <div class="MjjYud" id="unknown-provider"><a href="https://new-sharing-provider.example/fixture"><h3>New service: free file hosting</h3></a><p>Public folders and album links.</p></div>
 <div class="MjjYud" id="ordinary-download"><a href="https://example.org/app"><h3>Download the application</h3></a><p>File your tax return.</p></div>
 <div class="MjjYud" id="permanent-index"><a href="https://balbums.st/"><h3>Album index</h3></a><p>Reviewed directory</p></div>
@@ -64,8 +68,8 @@ const guard = await readFile(join(root, 'ios/VigilSocial/VigilYouTubeInteraction
 const checks = `(async()=>{
   const rows=[]; const check=(value,label)=>rows.push({passed:!!value,label});
   const shown=id=>document.getElementById(id).getBoundingClientRect().height>0;
-  const wait=()=>new Promise(resolve=>setTimeout(resolve,350));
-  const files=['paste','reddit','justpaste','split','redirector','wrapped','group-file','fallback','home','rentry-index','rentry-opaque','bare-domain','bare-name','unknown-provider'];
+  const wait=()=>new Promise(resolve=>setTimeout(resolve,220));
+  const files=['sites-opaque','sites-wrapper','paste','reddit','justpaste','split','redirector','wrapped','group-file','fallback','home','rentry-index','rentry-opaque','bare-domain','bare-name','unknown-provider'];
   for(let index=0;index<${otherServices.length};index++)files.push('service-'+index+'-link','service-'+index+'-name');
   const notice=document.getElementById('topstuff');
   const banner=text=>notice.innerHTML='<div role="status">'+text+' <a href="https://www.google.com/safesearch">Learn more</a></div>';
@@ -73,10 +77,13 @@ const checks = `(async()=>{
   for(const id of files)check(shown(id),id+' needs SafeSearch context');
   check(!shown('reported'),'reported destination hidden without a banner');
   check(!shown('permanent-index'),'reviewed album index hidden even without SafeSearch notice');
+  banner('SafeSearch is on.');
+  await wait();
+  check(!shown('sites-opaque') && !shown('sites-wrapper') && shown('paste') && shown('safe'), 'standalone banner targets Google Sites only');
   banner('SafeSearch is locked to filter by your network, browser, or device.');
   await wait();
   for(const id of files)check(!shown(id),'whole '+id+' hidden with current iPhone banner');
-  for(const id of ['safe','lookalike','ordinary-words','ordinary-download','group-safe','group','search','rso','navigation','context'])check(shown(id),id+' preserved');
+  for(const id of ['sites-ordinary','safe','lookalike','ordinary-words','ordinary-download','group-safe','group','search','rso','navigation','context'])check(shown(id),id+' preserved');
   check(!document.body.innerText.includes('https://gofile.io/d/fixture'),'plain-text shared URL cannot be selected or copied from rendered text');
   check(!document.body.innerText.includes('WRAPPED FILE DESCRIPTION'),'redirected file result hides its snippet');
   document.getElementById('paste').style.removeProperty('display');
@@ -88,6 +95,10 @@ const checks = `(async()=>{
   const immediate=document.createElement('div');immediate.className='MjjYud';immediate.innerHTML='<a href="https://example.org/new"><h3>New notes</h3></a><p>https://gofile.io/d/immediate</p>';document.getElementById('rso').append(immediate);
   const event=new MouseEvent('contextmenu',{bubbles:true,cancelable:true});immediate.querySelector('a').dispatchEvent(event);
   check(event.defaultPrevented&&siteEvents===0,'copy-link menu intercepted before mutation scan');
+  const siteLink=document.createElement('a');
+  siteLink.href='https://sites.google.com/view/fresh-page';siteLink.textContent='New page';document.getElementById('rso').append(siteLink);
+  const siteClick=new MouseEvent('click',{bubbles:true,cancelable:true});siteLink.dispatchEvent(siteClick);
+  check(siteClick.defaultPrevented,'new Google Sites result blocked before observer');
   const immediateIndex=document.createElement('div');immediateIndex.className='MjjYud';immediateIndex.innerHTML='<a href="https://rentry.co/new-fixture"><h3>New index</h3></a>';document.getElementById('rso').append(immediateIndex);
   const indexEvent=new MouseEvent('click',{bubbles:true,cancelable:true});immediateIndex.querySelector('a').dispatchEvent(indexEvent);
   check(indexEvent.defaultPrevented,'paste navigation intercepted before mutation scan');
@@ -104,7 +115,7 @@ const checks = `(async()=>{
   banner('Some results have been limited by SafeSearch.');
   await wait();
   for(const id of files.filter(id=>id!=='fallback'))check(!shown(id),id+' hidden with filtered-results notice alone');
-  for(const id of ['safe','lookalike','ordinary-words','group-safe','navigation'])check(shown(id),id+' preserved with filtered-results notice');
+  for(const id of ['sites-ordinary','safe','lookalike','ordinary-words','group-safe','navigation'])check(shown(id),id+' preserved with filtered-results notice');
   check(!shown('ordinary-download'),'existing filtered-results contributor rule still blocks a download label');
   check(!shown('context'),'contextually blocked result hides its full snippet');
   check(!document.body.innerText.includes('CONTEXTUAL DESCRIPTION'),'contextual result text is not selectable');
@@ -114,6 +125,16 @@ const checks = `(async()=>{
   for(const id of ['rentry-index','bare-domain','bare-name'])check(!shown(id),id+' hidden for screenshot query with locked banner');
   banner('Some results have been limited by SafeSearch.');
   await wait();check(redirects.includes('about:blank'),'screenshot query with filtered-results evidence blocks the search itself');
+  document.body.innerHTML='<main><h1>School Notes</h1></main>';
+  location.hostname='sites.google.com'; location.pathname='/view/school-notes';
+  location.href='https://sites.google.com/view/school-notes';
+  document.title='School Notes';redirects.length=0;
+  window.dispatchEvent(new Event('popstate'));
+  check(!redirects.length,'unrelated Google Site remains accessible');
+  location.href='https://sites.google.com/view/another-person/home';
+  document.title='Home';window.dispatchEvent(new Event('popstate'));
+  check(redirects.includes('about:blank'),'matching Google Site after filtered results');
+  redirects.length=0;
   window.webkit.messageHandlers.results.postMessage(rows);
 })().catch(error=>window.webkit.messageHandlers.results.postMessage([{passed:false,label:String(error)}]));`;
 

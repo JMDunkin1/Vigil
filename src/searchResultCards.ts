@@ -1,8 +1,11 @@
 // Shared by the search and media guards. Keep the title, citation, snippet,
 // thumbnail and sitelinks together without hiding neighboring results.
+export function isGoogleResultsHost(hostname: string): boolean {
+  return /^(?:(?:www|images)\.)?google\.(?:com|[a-z]{2,3}|(?:com|co)\.[a-z]{2})$/u.test(hostname.toLowerCase().replace(/\.$/u, ""));
+}
+
 export function isGoogleSearchResultsPage(): boolean {
-  return /^(?:(?:www|images)\.)?google\.(?:com|[a-z]{2,3}|(?:com|co)\.[a-z]{2})$/u.test(String(location.hostname || "").toLowerCase().replace(/\.$/u, ""))
-    && location.pathname === "/search";
+  return isGoogleResultsHost(String(location.hostname || "")) && location.pathname === "/search";
 }
 
 export function googleSearchResultContainer(element: Element): HTMLElement | null {
@@ -36,10 +39,10 @@ export function googleSearchResultDestinations(anchor: HTMLAnchorElement): strin
   let url: URL;
   try { url = new URL(anchor.href, location.href); } catch { return []; }
   if (!/^https?:$/u.test(url.protocol)) return [];
-  const google = /^(?:www\.)?google\.(?:com|[a-z]{2,3}|(?:com|co)\.[a-z]{2})$/u.test(url.hostname);
+  const google = isGoogleResultsHost(url.hostname);
   if (!google) destinations.add(url.href);
   else if (["/url", "/goto", "/aclk", "/imgres"].includes(url.pathname)) {
-    for (const key of ["q", "url", "adurl", "imgurl"]) {
+    for (const key of ["q", "url", "adurl", "imgurl", "imgrefurl"]) {
       const value = url.searchParams.get(key) || "";
       if (/^https?:\/\//iu.test(value)) {
         try { destinations.add(new URL(value).href); } catch { /* Ignore malformed redirect destinations. */ }

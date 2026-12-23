@@ -10,6 +10,19 @@ const root = resolve(import.meta.dirname, "..");
 const resources = join(root, "ios/VigilSocial/VigilYouTubeInteractionExtension/Resources");
 const fixture = `<!doctype html><meta charset="utf-8"><title>Movies</title>
 <main><h1>New releases</h1><div id="grid">
+<form id="filters">
+  <label for="denied">Ha<span>rem</span></label><input type="checkbox" id="denied" name="genre[]" value="215">
+  <input type="checkbox" id="allowed" name="genre[]" value="220"><label for="allowed">Adventure</label>
+  <select name="rating[]" id="rating"><option value="r">R - 17+</option><option value="rplus">R+ - Mild Nudity</option></select>
+  <div role="option" id="splitOption"><span>Ero</span><b>tica</b></div>
+  <button type="button" id="chip" aria-pressed="false">Female Harem</button>
+  <button type="button" id="safeChip">Comedy</button>
+</form>
+<div class="anime main-card"><div class="item" id="unrated"><img alt="Prison School"><button>Play</button></div>
+<div class="item" id="ordinaryAnime"><img alt="One Piece"><button>Play</button></div></div>
+<div class="anime-card" id="tagged" data-genres="Drama, Ecchi"><button>Play</button></div>
+<div class="anime-card" id="lateTag"><button>Play</button></div>
+<div class="anime-card" id="idMatch" data-mal-id="11617"><button>Play</button></div>
 <article id="named"><img alt="9 Songs"><button>Play</button></article>
 <article id="split"><h3><span>Nine</span> <em>Songs</em></h3><button>Play</button></article>
 <article id="opaque"><a href="https://arrowtv.net/watch/movie/27">Play</a></article>
@@ -21,7 +34,7 @@ const fixture = `<!doctype html><meta charset="utf-8"><title>Movies</title>
 <article id="late"><h2>New release</h2></article>
 </div></main>`;
 const script = `(()=>{
-  const location = { hostname: 'arrowtv.net', protocol: 'https:', pathname: '/', href: 'https://arrowtv.net/',
+  const location = { hostname: 'animesuge.cz', protocol: 'https:', pathname: '/', href: 'https://animesuge.cz/',
     replace(url) { redirects.push(url); }, assign(url) { redirects.push(url); } };
   const redirects = [];
   globalThis.browser = {runtime:{ getURL: path => 'safari-web-extension://vigil/' + path }};
@@ -35,15 +48,33 @@ const script = `(()=>{
     await wait();
     for (const id of ['named','split','opaque','rated','marked','mature']) check(!visible(id), id);
     for (const id of ['grid','safe','ordinary','late']) check(visible(id), id);
+    for (const id of ['unrated','tagged','chip','idMatch','splitOption','denied']) check(!visible(id),id);
+    for (const id of ['ordinaryAnime','safeChip','allowed','filters','rating','lateTag']) check(visible(id),id);
+    const rating = document.getElementById('rating');
+    check(!rating.options[0].disabled && rating.options[1].disabled, 'disable only the unsafe native option');
+    const denied = document.getElementById('denied');
+    check(denied.disabled && !denied.labels[0].getBoundingClientRect().height,'disable numeric checkbox and label');
+    document.getElementById('lateTag').setAttribute('data-tags','Reverse Harem');
     const late = document.getElementById('late');
     late.querySelector('h2').textContent = 'Shortbus';
     await wait();
+    check(!visible('lateTag'), 'late metadata');
     check(!visible('late'), 'updated heading');
     check(redirects.length === 0, 'do not block entire catalog');
     document.getElementById('grid').insertAdjacentHTML('beforeend','<article><a id="instant" href="https://arrowtv.net/movie/1378">Play</a></article>');
     const click = new MouseEvent('click', {bubbles: true, cancelable: true});
     document.getElementById('instant').dispatchEvent(click);
     check(click.defaultPrevented, 'click before observer');
+    redirects.length = 0;
+    document.title = 'Watch High School DxD (Dub) | Catalog';
+    await wait();
+    check(redirects.includes('safari-web-extension://vigil/blocked.html'), 'unrated anime detail page');
+    redirects.length = 0;
+    document.title = 'Original Series';
+    document.querySelector('main').insertAdjacentHTML('afterbegin','<div class="anime-info"><a href="https://animesuge.cz/genre/harem">Harem</a></div>');
+    await wait();
+    check(redirects.includes('safari-web-extension://vigil/blocked.html'), 'primary genre metadata');
+    document.querySelector('.anime-info').remove();
     redirects.length = 0;
     document.title = '9 Songs (2004) | Watch';
     await wait();

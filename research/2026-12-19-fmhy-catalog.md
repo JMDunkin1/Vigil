@@ -29,17 +29,50 @@ by word breaks. Bare numeric keys are limited to recognized movie routes on
 verified catalogs and explicitly labeled TMDB fields. The tests cover
 ordinary searches, TV IDs, unrelated domains and neighboring cards.
 
+## Anime catalog review, December 23
+
+The [Anime Streaming section](https://fmhy.net/video#anime-streaming) yielded
+100 non-auxiliary hosts, including indexes, status sites and mirrors. The
+review used public HTML from listed destinations and linked search, genre
+and filter pages. No accounts, video playback or third-party page scripts
+were needed. Access challenges and empty client-rendered pages limited what
+could be inspected. The 36 current streaming hosts without usable listings
+and one retired mirror are listed in `opaqueAnimeHosts`. Keep these decisions
+under code review. Weekly directory changes cannot add a whole-site ban.
+
+| Observed markup | Enforcement |
+| --- | --- |
+| AnimeSuge checkboxes with separate labels and numeric genre values | Hide and disable the individual choice. Match 214, 215, 2319 and 2366 only on that provider. |
+| 2DHive genre cards with an ID and a text label | Match 10 and 12 only in genre navigation on that provider. |
+| 9Anime and Lucifer Donghua checkbox arrays, AnimeTVSlash genre links | Check repeated and indexed parameters, paths and visible labels. |
+| AniChan buttons, AniDex chips, Anify native options, Yenime buttons | Check the local control and accessible labels, including labels split across spans. |
+| AnimeSuge, AniYan, Anify and AniHosts listings | Match complete titles, image labels and slugs. Remove the enclosing card with its play control. |
+
+The title index is derived from the [Anime Offline Database](https://github.com/ipkpjersi/anime-offline-database)
+by manami-project and ipkpjersi. The derived database in `src/animeIndex.json`
+is available under the [Open Database License 1.0 and Database Contents License 1.0](https://github.com/ipkpjersi/anime-offline-database/blob/master/LICENSE).
+The release dated December 20 supplied 41,902 records. The transformation
+in `src/animeCatalog.ts` collects normalized title and alias keys and
+namespaced AniList and MyAnimeList identifiers from records tagged with
+erotica, hentai, ecchi, smut or a harem category. It skips aliases that
+collide with an ordinary canonical title and retains restricted canonical
+titles. Tags can be incomplete or inaccurate. The title lookup is scoped
+to anime catalogs and anime routes. A fan service label can block a card,
+but a fan service tag alone in the aggregated database does not decide the
+classification of a whole series.
+
 ## Maintenance
 
-Run `npm run fmhy:refresh` to update the checked-in snapshot. The signed
+Run `npm run fmhy:refresh` to update the checked-in snapshots. The signed
 Mac Safari command `npm run agent:update:safari` does this before building.
-Regular builds and tests can run offline. The shared Safari extension also
-checks on installation or update and when the weekly deadline passes while
-Safari is active. It fetches only the public directory with credentials and
-referrer omitted. It stores additions locally and rechecks matching pages.
-A partial response or large unexplained change preserves the previous list
-and schedules another attempt after six hours. A successful rebuild replaces
-the bundled list. The film list is manually reviewed separately.
+Regular builds and tests work offline. Safari and Chrome check the public
+directory and the database independently on the weekly deadline when
+active. They omit credentials and referrers and never fetch a catalog's
+destinations or send a viewed title. The database reader stops at the
+release header for an unchanged version. A changed release streams roughly
+62 MB, bounded at 100 MB, and only additional lookup keys go to local
+storage. Failed checks retain the previous data and retry after six hours.
+The film list and provider-specific numeric controls remain manually reviewed.
 
 Run `npm run build`, `node dist/runtime/tests/fmhy-catalog.test.mjs` and
 `node scripts/test-fmhy-webkit.mjs` to check directory validation, refresh

@@ -6,9 +6,8 @@ import { containsExplicitSearchKeyword, normalizeExplicitMediaText } from "../sr
 import { browserPermanentBlockedDomains } from "../src/browserStaticProtection.js";
 import { browserProtectionPageURL } from "../src/browserExtensionPages.js";
 import { matchSemanticExplicitUrl } from "../src/explicitUrlContext.js";
-import { googleSearchResultContainer, googleSearchResultDestinations, isGoogleSearchResultsPage } from "../src/searchResultCards.js";
+import { isGoogleResultsHost, googleSearchResultContainer, googleSearchResultDestinations, isGoogleSearchResultsPage } from "../src/searchResultCards.js";
 
-const GOOGLE_SEARCH_HOSTNAMES = new Set(["google.com", "www.google.com", "images.google.com"]);
 const PERSON_EXPOSURE_MARKERS = new Set([
   "leak", "leaks", "leaked", "leakd", "lek", "leks",
   "nud", "nuds", "nude", "nudes", "nued", "naked", "topless"
@@ -52,6 +51,7 @@ const hiddenBlockedSearchResults = new Map<HTMLElement, { display: string; prior
 let safeSearchEvidenceUrl = "";
 let safeSearchEvidenceAt = 0;
 let safeSearchLockObservedUrl = "";
+let googleSitesNoticeUrl = "";
 let embeddedPolicyGeneration = 0;
 let embeddedPolicyCheckedAt = 0;
 let embeddedPolicyPendingUrl = "";
@@ -99,7 +99,7 @@ function currentGoogleSearchQuery(): string {
   try {
     const url = new URL(location.href);
     return ["http:", "https:"].includes(url.protocol)
-      && GOOGLE_SEARCH_HOSTNAMES.has(url.hostname.toLowerCase().replace(/\.$/u, ""))
+      && isGoogleResultsHost(url.hostname)
       && url.pathname === "/search" ? url.searchParams.get("q") || "" : "";
   } catch { return ""; }
 }
@@ -189,9 +189,14 @@ function observeSafeSearchNotice(): void {
       rememberSafeSearchSubject(query);
       return;
     }
+    // A standalone status banner can suppress Google Sites without marking
+    // a name as explicit or restricting unrelated publishers.
+    if (candidate.matches("[role='alert'], [role='status'], [role='dialog'], [aria-live], #topstuff, #taw")
+      && /^safe\s?search (?:is (?:on|locked(?: to filter)?)|(?:filtering|blurring) is on)\.?(?: learn more\.?)?$/iu
+        .test(notice.replace(/\s+/gu, " ").trim())) googleSitesNoticeUrl = location.href;
     if (isSafeSearchLockedNotice(notice)) {
       safeSearchLockObservedUrl = location.href;
-      return;
+      // A separate filtered-results banner may also be present.
     }
   }
 }
@@ -285,10 +290,28 @@ function googleResultContainsSharedFileLink(anchor: HTMLAnchorElement): boolean 
     && (elementExposesSharedFileLink(anchor) || Boolean(googleResultCardWithSharedFileLinks(anchor)));
 }
 
+// A genuine filtered-results notice can follow the same subject onto a
+// published Google Site. A locked setting alone stays on the results page.
+function flaggedGoogleSite(destination: string, label: string): boolean {
+  if (!safeSearchSubjects.size) return false;
+  let url: URL;
+  try { url = new URL(destination); } catch { return false; }
+  if (url.hostname.replace(/\.$/u, "") !== "sites.google.com" || !/^https?:$/u.test(url.protocol)) return false;
+  const path = decodeSearchQueryValue(url.pathname);
+  return [...safeSearchSubjects].some(([subject, at]) => at > Date.now() - SAFE_SEARCH_EVIDENCE_LIFETIME_MS
+    && at <= Date.now() && (matchesSafeSearchSubject(path, subject) || matchesSafeSearchSubject(label, subject)));
+}
+
 function contextualLinkIsBlocked(anchor: HTMLAnchorElement): boolean {
   const query = currentGoogleSearchQuery();
   const label = [anchor.textContent, anchor.getAttribute("title"), anchor.getAttribute("aria-label")].filter(Boolean).join(" ");
   const file = sharedFileDestination(anchor.href, location.href);
+  if (flaggedGoogleSite(anchor.href, label)) return true;
+  if (query && (googleSitesNoticeUrl === location.href || safeSearchSubjects.size)) {
+    const restricted = googleSitesNoticeUrl === location.href || hasSavedSafeSearchSubject(query);
+    if (googleSearchResultDestinations(anchor).some(url => flaggedGoogleSite(url, label)
+      || (restricted && new URL(url).hostname.replace(/\.$/u, "") === "sites.google.com"))) return true;
+  }
   if (query && hasCurrentSharedFileSearchRestriction() && (file || googleResultContainsSharedFileLink(anchor))) return true;
   if (query && hasCurrentSafeSearchEvidence() && (hasSafeSearchContributor(label) || file)) return true;
   if (hasOrdinarySafeSearchContext(label) || (!query && hasOrdinarySafeSearchContext(document.title))) return false;
@@ -368,7 +391,8 @@ function scanSafeSearchContext(): void {
     const title = `${document.title} ${document.querySelector("h1")?.textContent || ""}`;
     const evidence = !hasOrdinarySafeSearchContext(title) && [...safeSearchSubjects].some(([subject, at]) => at > Date.now() - SAFE_SEARCH_EVIDENCE_LIFETIME_MS
       && at <= Date.now() && matchesSafeSearchSubject(title, subject));
-    if (!hasOrdinarySafeSearchContext(title) && isExplicitLinkCollection(readerFileDestinations(roots), evidence)) {
+    if (flaggedGoogleSite(location.href, title)
+      || (!hasOrdinarySafeSearchContext(title) && isExplicitLinkCollection(readerFileDestinations(roots), evidence))) {
       redirectAfterSearchWarning(browserProtectionPageURL("blocked.html"));
       return;
     }
@@ -508,7 +532,7 @@ function googleSafeSearchRedirect(rawUrl: string, baseUrl = location.href): stri
   }
   const hostname = url.hostname.toLowerCase();
   if ((url.protocol !== "http:" && url.protocol !== "https:")
-    || !GOOGLE_SEARCH_HOSTNAMES.has(hostname)
+    || !isGoogleResultsHost(hostname)
     || url.pathname !== "/search") return null;
   if (url.searchParams.get("safe") === "active") return null;
   url.searchParams.set("safe", "active");

@@ -8,7 +8,7 @@ export function isSafeSearchLimitedNotice(value: string): boolean {
   if (text.length > 600) return false;
   // Evidence must be an affirmative result notice, not a substring inside
   // "No results ...", an if-clause, or a help article quoting the notice.
-  const notice = text.match(/^(?:(?:(?:explicit|some|search) )?results (?:have been |were |are )?(?:filtered|limited|removed|hidden|blurred) (?:with|by|due to) safe\s?search|safe\s?search (?:has |have )?(?:filtered|limited|removed|hidden|blurred) (?:some |explicit |search )?results)\b/iu);
+  const notice = text.match(/^(?:(?:(?:explicit|some(?: explicit)?|search) )?results (?:have been |were |are )?(?:filtered|limited|removed|hidden|blurred) (?:with|by|due to) safe\s?search|safe\s?search (?:has |have )?(?:filtered|limited|removed|hidden|blurred) (?:some (?:explicit )?|explicit |search )?results)\b/iu);
   if (!notice) return false;
   // Google's notices can include their normal explanation/settings links.
   // Other trailing prose can instead describe, negate, or quote this wording.
@@ -18,7 +18,7 @@ export function isSafeSearchLimitedNotice(value: string): boolean {
 
 // Google's locked-state banner is not a claim that results were filtered.
 // Keep it separate from limited-result evidence; it only activates the
-// file-sharing destination rule on the current Google results page.
+// sharing and publishing destination rule on the current Google results page.
 export function isSafeSearchLockedNotice(value: string): boolean {
   const text = value.normalize("NFKC").replace(/\s+/gu, " ").trim();
   if (text.length > 300) return false;
@@ -88,7 +88,7 @@ const SHARED_ALBUM_DOMAINS = ["pixl.li", "cyberdrop.me", "cyberdrop.to", "bunkr.
 // Verified service sources and migration evidence:
 // research/2026-11-07-shared-file-search-services.md
 export const SHARED_FILE_SEARCH_DOMAINS = [
-  "mega.nz", "mega.io", "gofile.io", "gofile.today", "drive.google.com", "dropbox.com",
+  "mega.nz", "mega.io", "gofile.io", "gofile.today", "drive.google.com", "sites.google.com", "dropbox.com",
   "mediafire.com", "4shared.com", "link-center.net", "direct-link.net",
   ...SHARED_ALBUM_DOMAINS, "bunkr-albums.io", "balbums.st",
   "pixeldrain.com", "catbox.moe", "send.now", "swisstransfer.com", "filebin.net",
@@ -98,7 +98,7 @@ export const SHARED_FILE_SEARCH_DOMAINS = [
 ] as const;
 // Distinctive service names only. Generic words such as "drive", "send now",
 // "streamable", "box", "mega" and "litterbox" need a known domain/name phrase.
-const SHARED_FILE_SEARCH_NAMES = /(?:^|[^\p{L}\p{N}_./@-])(?:gofile|mediafire|4shared|dropbox|pixeldrain|catbox|cyberdrop|bunkr(?:[\s_-]+albums)?|balbums|sendvid|imgbox|wetransfer|swisstransfer|filebin|onedrive|pcloud|rentry|pastebin|justpaste|google[\s_-]+drive)(?=$|[^\p{L}\p{N}_./@-])/iu;
+const SHARED_FILE_SEARCH_NAMES = /(?:^|[^\p{L}\p{N}_./@-])(?:gofile|mediafire|4shared|dropbox|pixeldrain|catbox|cyberdrop|bunkr(?:[\s_-]+albums)?|balbums|sendvid|imgbox|wetransfer|swisstransfer|filebin|onedrive|pcloud|rentry|pastebin|justpaste|google[\s_-]+(?:drive|sites))(?=$|[^\p{L}\p{N}_./@-])/iu;
 const SHARED_FILE_SEARCH_NAMES_FOR_SUBJECT = new RegExp(SHARED_FILE_SEARCH_NAMES.source, "giu");
 const SHARED_FILE_SEARCH_URL_TEXT = /\b(?:https?:\/\/)?(?:[a-z0-9-]+\.)+[a-z0-9-]+(?::\d+)?(?:[/?#@][^\s<>"']*)?/giu;
 // Declared sharing/index surfaces cover a new provider before it is named in
