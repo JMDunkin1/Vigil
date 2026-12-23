@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
+  writeSimulatorYouTubeConfiguration,
   developerDirectoryCandidates,
   parseIosSimulatorSdkVersion,
   selectCompatibleIosToolchain,
@@ -92,3 +96,14 @@ assert.equal(
   "an explicit incompatible DEVELOPER_DIR must fail instead of silently selecting another Xcode"
 );
 assert.equal(selectCompatibleIosToolchain(toolchains, "28.0"), null);
+
+const directory = await mkdtemp(join(tmpdir(), "vigil-social-config-"));
+try {
+  const file = await writeSimulatorYouTubeConfiguration(directory);
+  const { engine, ...configuration } = JSON.parse(await readFile(file, "utf8"));
+  assert.match(engine, /function vigilLocalAction/u);
+  assert.deepEqual(configuration, { mode: "local", seed: {} });
+  await assert.rejects(writeSimulatorYouTubeConfiguration(directory), { code: "EEXIST" });
+} finally {
+  await rm(directory, { recursive: true, force: true });
+}

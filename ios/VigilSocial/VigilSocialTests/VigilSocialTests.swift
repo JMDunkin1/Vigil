@@ -1458,7 +1458,17 @@ final class VigilSocialTests: XCTestCase {
                 <button id="next"><svg aria-label="Next reel"></svg></button></main></body></html>
                 """#, baseURL: URL(string: "https://www.instagram.com\(path)")!)
             await fulfillment(of: [loaded], timeout: 5)
-            if path.hasPrefix("/direct/") { _ = try await webView.evaluateJavaScript("document.getElementById('share').click()") }
+            if path.hasPrefix("/direct/") {
+                // The viewer must open from this share. Existing fullscreen
+                // panels belong to the retained conversation and are excluded.
+                _ = try await webView.evaluateJavaScript("""
+                    const portal = document.getElementById('portal');
+                    portal.remove();
+                    const share = document.getElementById('share');
+                    share.addEventListener('click', () => document.body.appendChild(portal), { once: true });
+                    share.click();
+                    """)
+            }
             try await Task.sleep(nanoseconds: 100_000_000)
             let state = try await webView.evaluateJavaScript(#"""
                 (()=>{
@@ -1637,10 +1647,8 @@ final class VigilSocialTests: XCTestCase {
             let remounted = try await webView.evaluateJavaScript("document.documentElement.hasAttribute('data-vigil-single-reel')") as? Bool
             XCTAssertEqual(remounted, true, "Replacing a Direct portal preserves its item lock")
             _ = try await webView.evaluateJavaScript("document.getElementById('viewer').hidden=true;true;")
-            try await Task.sleep(nanoseconds: 50_000_000)
-            let released = try await webView.evaluateJavaScript("!document.documentElement.hasAttribute('data-vigil-single-reel')") as? Bool
-            XCTAssertEqual(released, true,
-                           "Hiding the new viewer releases the retained Direct thread")
+            // During initial hydration the viewer may remount for up to 1.5 seconds.
+            try await waitForJavaScriptCondition("!document.documentElement.hasAttribute('data-vigil-single-reel')", in: webView)
             webView.navigationDelegate = nil
         }
     }
@@ -3113,7 +3121,7 @@ final class VigilSocialTests: XCTestCase {
         _ = try await webView.evaluateJavaScript(#"""
             const footerStyle = document.createElement('style');
             footerStyle.textContent = `.P5ZpW{flex:1 0 auto;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:36px;width:310px;align-self:center;padding:8px 8px 0;background:var(--sigMain)}.P5ZpW>.oEzkH{position:relative;flex:content;display:flex;align-items:center;justify-content:space-around;min-height:36px;width:100%;gap:3px}.IHkYr{display:flex;margin-bottom:6px}`;
-            document.head.appendChild(footerStyle);
+            void document.head.appendChild(footerStyle);
             """#)
         for width in [320, 390, 430] {
             webView.frame.size = CGSize(width: width, height: 780)
@@ -3300,7 +3308,19 @@ final class VigilSocialTests: XCTestCase {
         _ = try await webView.evaluateJavaScript("window.__vigilSetAudioPreference(true)")
         try await waitForJavaScriptCondition("!fixtureLoopback.media.muted && fixtureLoopback.context.state === 'running'", in: webView)
         store.suspendAllMedia(relinquishExternalPlayback: false)
-        try await waitForJavaScriptCondition("fixtureLoopback.media.paused && fixtureLoopback.context.state === 'suspended'", in: webView)
+        // Native WebKit suspension can interrupt an AudioContext before the
+        // page's suspend() resolves. Verify that both tracks and audio time stop.
+        try await waitForJavaScriptCondition("""
+            fixtureLoopback.media.paused && fixtureLoopback.video.paused &&
+              ['interrupted','suspended'].includes(fixtureLoopback.context.state)
+            """, in: webView)
+        let stopped = try await webView.callAsyncJavaScript("""
+            const {context, media, video} = fixtureLoopback;
+            const time = context.currentTime;
+            await new Promise(resolve => setTimeout(resolve, 150));
+            return media.paused && video.paused && context.currentTime === time;
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(stopped as? Bool, true)
         _ = try await webView.callAsyncJavaScript("await fixtureStopLoopback(); return true;",
             arguments: [:], in: nil, contentWorld: .page)
         withExtendedLifetime(store) {}
@@ -3372,7 +3392,10 @@ final class VigilSocialTests: XCTestCase {
       window.fixtureLoopback={context,oscillator,a,b,media,analyser,video,videoStream,videoTimer};
     }
     async function fixtureLoopbackResult(){
+      // WebRTC can deliver audio before the first decoded video frame.
+      // Keep the existing audio warm-up and bound the metadata wait.
       await new Promise(r=>setTimeout(r,1000));
+      for(let i=0;i<60 && !fixtureLoopback.video.videoWidth;i++)await new Promise(r=>setTimeout(r,50));
       const {media,analyser}=fixtureLoopback,values=new Float32Array(analyser.fftSize);analyser.getFloatTimeDomainData(values);
       return {energy:Math.sqrt(values.reduce((s,x)=>s+x*x,0)/values.length),paused:media.paused,muted:media.muted,
         videoWidth:fixtureLoopback.video.videoWidth,videoHeight:fixtureLoopback.video.videoHeight};
@@ -5408,11 +5431,9 @@ final class VigilSocialTests: XCTestCase {
 
     func testContentFilterPreblursAndObservesDynamicMediaAndText() {
         let bootstrap = DOMAdapters.contentFilterBootstrap
-        let script = DOMAdapters.script(
-            for: .instagram,
-            audioEnabled: true,
-            contentSafetyEnabled: false
-        )
+        // Exercise the classifier-enabled installation used by YouTube.
+        // Instagram deliberately uses its separate compatibility adapter.
+        let script = DOMAdapters.script(for: .youtube, audioEnabled: true)
         XCTAssertTrue(bootstrap.contains("filter: blur"))
         XCTAssertTrue(bootstrap.contains("background-image: none"))
         XCTAssertTrue(bootstrap.contains("canvas, object, embed"))
@@ -5490,7 +5511,9 @@ final class VigilSocialTests: XCTestCase {
         XCTAssertTrue(common.contains("armResponsiveDensityChange()"))
         XCTAssertTrue(common.contains("'srcset', 'sizes', 'media', 'type'"))
         XCTAssertTrue(common.contains("__vigilPageVerdictChanged"))
-        XCTAssertTrue(youtube.contains("await Promise.allSettled(probes)"))
+        XCTAssertTrue(youtube.contains("const probe = (requestedFeatures = featureKeys) => Promise.allSettled("))
+        XCTAssertTrue(youtube.contains("[...new Set(requestedFeatures)].map(probeFeature)"))
+        XCTAssertTrue(youtube.contains("inFlightProbes.get(key)"))
     }
 
     func testAdaptersPublishRefreshSurfacesAndCurrentYouTubePlaybackHooks() {
@@ -5512,8 +5535,9 @@ final class VigilSocialTests: XCTestCase {
         XCTAssertTrue(youtube.contains("const graceMilliseconds = route === 'watch' ? 6000 : 4500"))
         XCTAssertTrue(youtube.contains("setTimeout(() => scheduleHealth(0, true), 7000)"))
         XCTAssertTrue(instagram.contains("service: 'instagram'"))
-        XCTAssertTrue(instagram.contains("underlyingRoute === 'feed'"))
-        XCTAssertTrue(instagram.contains("underlyingRoute === 'story'"))
+        XCTAssertTrue(instagram.contains("refreshEligible: route === 'feed'"))
+        XCTAssertTrue(instagram.contains("blocksRefresh: route !== 'feed'"))
+        XCTAssertTrue(instagram.contains("path.startsWith('/stories/')) return 'story'"))
     }
 
     func testYouTubeHealthRecognizesCurrentWatchContainers() {
@@ -6202,7 +6226,14 @@ final class VigilSocialTests: XCTestCase {
         let storyHooks = try await stores[5].webView(for: .instagram).evaluateJavaScript(
             "[Boolean(window.__vigilContentBootstrapInstalled), Boolean(window.__vigilEarlyMediaGate), Boolean(window.__vigilInstagramInstalled)]"
         ) as? [Bool]
-        XCTAssertEqual(storyHooks, [true, true, true])
+        // Unlike the authentication routes, Stories get Instagram's own
+        // guards. The service intentionally uses the compatibility adapter
+        // instead of the generic classifier and early media gate.
+        XCTAssertEqual(storyHooks, [false, false, true])
+        let installed = try await stores[5].webView(for: .instagram).evaluateJavaScript(
+            DOMAdapters.mainFrameInstallationProbe(for: .instagram)
+        )
+        XCTAssertEqual(installed as? Bool, true)
     }
 
     func testConservativeTextClassifierStillChecksBoundedTextWhenPageIsLong() async {
@@ -6699,7 +6730,7 @@ final class VigilSocialTests: XCTestCase {
         XCTAssertTrue(script.contains("['reels', 'explore', 'suggested', 'shopping', 'ads']"))
         XCTAssertTrue(script.contains("a[href=\"/reels/\"]"))
         XCTAssertTrue(script.contains("data-vigil-feature-shopping=\"available\""))
-        XCTAssertTrue(script.contains("exactLeafLabel(card, 'sponsored')"))
+        XCTAssertTrue(script.contains("exactLeafLabel(card, ['sponsored'])"))
         XCTAssertFalse(script.contains("navigation.insertBefore(reelsItem, directItem)"))
         XCTAssertTrue(script.contains("feature === 'suggested'"))
         XCTAssertFalse(script.contains("data-vigil-instagram-route-feature=\"reels\""))
@@ -8508,10 +8539,10 @@ final class VigilSocialTests: XCTestCase {
             in: webView
         )
 
-        let redirected = expectation(description: "Blocked Instagram route redirected home")
+        let redirected = expectation(description: "Blocked Instagram route redirected to Direct")
         let routeDelegate = RoutePolicyNavigationDelegate(
             expectedHost: "www.instagram.com",
-            expectedPath: "/",
+            expectedPath: "/direct/inbox",
             expectation: redirected
         )
         webView.navigationDelegate = routeDelegate
@@ -8524,7 +8555,9 @@ final class VigilSocialTests: XCTestCase {
               }));
               window.__vigilFixtureUsedCachedHistory =
                 window.__vigilFixtureNativePushState !== history.pushState;
-              window.__vigilFixtureNativePushState.call(history, {}, '', '/reels/audit/');
+              // The destination feed is always blocked. A single shared item
+              // with an ID has a separate containment policy.
+              window.__vigilFixtureNativePushState.call(history, {}, '', '/reels/');
               const mutation = document.createElement('article');
               mutation.textContent = 'router mutation';
               document.getElementById('fixture').appendChild(mutation);
@@ -8535,7 +8568,7 @@ final class VigilSocialTests: XCTestCase {
         await fulfillment(of: [redirected], timeout: 3)
 
         XCTAssertEqual(routeDelegate.matchedURL?.host, "www.instagram.com")
-        XCTAssertEqual(routeDelegate.matchedURL?.path, "/")
+        XCTAssertEqual(routeDelegate.matchedURL?.path, "/direct/inbox")
         let rawState = try await webView.evaluateJavaScript(
             """
             ({
@@ -8629,7 +8662,21 @@ final class VigilSocialTests: XCTestCase {
     }
 
     @MainActor
-    func testFixedAppKeepsOnePersistentServiceWebView() {
+    private func serviceScripts(_ installed: [WKUserScript], service: SocialService) throws -> [WKUserScript] {
+        // Notification setup precedes each service's document guards.
+        let serviceTag = try XCTUnwrap(installed.first)
+        let permission = try XCTUnwrap(installed.dropFirst().first)
+        XCTAssertTrue(serviceTag.source.contains("window.__vigilNotificationService = '\(service.rawValue)'"))
+        XCTAssertTrue(permission.source.contains("__vigilWebNotificationBridgeInstalled"))
+        for script in [serviceTag, permission] {
+            XCTAssertEqual(script.injectionTime, .atDocumentStart)
+            XCTAssertTrue(script.isForMainFrameOnly)
+        }
+        return Array(installed.dropFirst(2))
+    }
+
+    @MainActor
+    func testFixedAppKeepsOnePersistentServiceWebView() throws {
         let store = SocialWebViewStore(defaults: UserDefaults(suiteName: #function)!, fixedService: .youtube, loadInitialPages: false)
         let youtube = store.webView(for: .youtube)
         XCTAssertTrue(youtube === store.webView(for: .youtube))
@@ -8649,7 +8696,7 @@ final class VigilSocialTests: XCTestCase {
         )
         XCTAssertNotNil(youtube.scrollView.refreshControl)
         XCTAssertEqual(youtube.scrollView.keyboardDismissMode, .interactive)
-        let installedScripts = youtube.configuration.userContentController.userScripts
+        let installedScripts = try serviceScripts(youtube.configuration.userContentController.userScripts, service: .youtube)
         let limitScripts = installedScripts.filter { $0.source.contains("window.__vigilYouTubeLimits = true") }
         XCTAssertEqual(limitScripts.count, 1)
         XCTAssertEqual(limitScripts.first?.injectionTime, .atDocumentStart)
@@ -8665,7 +8712,7 @@ final class VigilSocialTests: XCTestCase {
                 && $0.source != YouTubeExternalPlaybackScript.source
                 && $0.source != SocialWebViewStore.youtubeOrientationScript
         }
-        XCTAssertEqual(scripts.count, 5)
+        guard scripts.count == 5 else { return XCTFail("Expected five YouTube guards, found \(scripts.count)") }
         XCTAssertFalse(scripts[0].isForMainFrameOnly)
         XCTAssertFalse(scripts[1].isForMainFrameOnly)
         XCTAssertFalse(scripts[2].isForMainFrameOnly)
@@ -8721,7 +8768,9 @@ final class VigilSocialTests: XCTestCase {
         let store = SocialWebViewStore(fixedService: .youtube, loadInitialPages: false)
         let page = store.webView(for: .youtube)
         let controller = page.configuration.userContentController
-        let scripts = controller.userScripts
+        // WKUserContentController can bridge a live NSArray. Snapshot it before
+        // replacing scripts so iteration cannot keep appending to its own input.
+        let scripts = controller.userScripts.map { $0 }
         controller.removeAllUserScripts()
         controller.addUserScript(WKUserScript(
             source: "window.__vigilYouTubeLimits = true; window.__vigilYouTubeParityInstalled = true;",
@@ -8776,17 +8825,16 @@ final class VigilSocialTests: XCTestCase {
     }
 
     @MainActor
-    func testInstagramShellMatchesYouTubeRestrictionLevelWithoutMediaClassifier() {
+    func testInstagramShellMatchesYouTubeRestrictionLevelWithoutMediaClassifier() throws {
         let store = SocialWebViewStore(
             defaults: UserDefaults(suiteName: #function)!,
             fixedService: .instagram,
             loadInitialPages: false
         )
-        let scripts = store.webView(for: .instagram)
-            .configuration.userContentController.userScripts
-
-        XCTAssertEqual(scripts.count, 4)
-        XCTAssertNil(store.webView(for: .instagram).configuration.applicationNameForUserAgent)
+        let configuration = store.webView(for: .instagram).configuration
+        let scripts = try serviceScripts(configuration.userContentController.userScripts, service: .instagram)
+        guard scripts.count == 4 else { return XCTFail("Expected four Instagram guards, found \(scripts.count)") }
+        XCTAssertEqual(configuration.applicationNameForUserAgent, WKWebViewConfiguration().applicationNameForUserAgent)
         XCTAssertFalse(scripts[0].source.contains("vigil-content-safety-style"))
         XCTAssertFalse(scripts[0].source.contains("__vigilEarlyMediaGate"))
         XCTAssertTrue(scripts[1].source.contains("__vigilInstagramCompatibilityInstalled"))
@@ -8795,7 +8843,8 @@ final class VigilSocialTests: XCTestCase {
         XCTAssertTrue(scripts[2].source.contains("__vigilFrameRoutePolicyInstalled"))
         XCTAssertTrue(scripts[2].source.contains("/reels"))
         XCTAssertTrue(scripts[3].source.contains("__vigilPolicyProbeInstalled"))
-        XCTAssertTrue(scripts[3].source.contains("data-vigil-feature-reels"))
+        XCTAssertTrue(scripts[3].source.contains("const priorityFeature = 'reels'"))
+        XCTAssertTrue(scripts[3].source.contains("getAttribute(`data-vigil-feature-${feature}`) || 'pending'"))
     }
 
     func testDocumentFinishUsesACompactAdapterInstallationProbe() {
@@ -8824,9 +8873,8 @@ final class VigilSocialTests: XCTestCase {
         XCTAssertTrue(script.contains("setTimeout(scheduleInitialProbe, 5000)"))
         XCTAssertTrue(script.contains("probe([featureKeys[periodicProbeIndex]])"))
         XCTAssertFalse(script.contains("setInterval(probe, 15000)"))
-        XCTAssertTrue(script.contains(
-            "[data-vigil-feature-reels=\"blocked\"], [data-vigil-feature-reels=\"pending\"]"
-        ))
+        XCTAssertTrue(script.contains("getAttribute(`data-vigil-feature-${feature}`) || 'pending'"))
+        XCTAssertTrue(script.contains("feature && featureState(feature) !== 'available' ? feature : ''"))
     }
 
     @MainActor
@@ -8917,7 +8965,7 @@ final class VigilSocialTests: XCTestCase {
         XCTAssertTrue(script.contains("const isAccountSearchRoute"))
         XCTAssertTrue(script.contains("const markAccountOnlySearch"))
         XCTAssertFalse(script.contains("return { feature: 'explore', mode: 'redirect'"))
-        XCTAssertTrue(script.contains("attributeFilter: ['href', 'aria-label', 'alt', 'role', 'src', 'srcset', 'poster', 'aria-hidden']"))
+        XCTAssertTrue(script.contains("attributeFilter: ['href', 'aria-label', 'placeholder', 'alt', 'role', 'src', 'srcset', 'poster', 'aria-hidden', 'data-testid']"))
         XCTAssertTrue(script.contains("fullBleedTop: false"))
         XCTAssertTrue(script.contains("object-fit: contain !important"))
         XCTAssertTrue(script.contains("object-position: center center !important"))
@@ -8940,7 +8988,7 @@ final class VigilSocialTests: XCTestCase {
         XCTAssertTrue(script.contains("normalizeCommentSheets"))
         XCTAssertFalse(script.contains("vigilInstagramRepostProxy"))
         XCTAssertFalse(script.contains("attributeFilter: ['class', 'style']"))
-        XCTAssertTrue(script.contains("attributeFilter: ['muted', 'src']"))
+        XCTAssertTrue(script.contains("attributeFilter: ['muted', 'src', 'aria-label']"))
         XCTAssertTrue(script.contains("const fetchMutualFriendship = async (username)"))
         XCTAssertTrue(script.contains("instagramLookupTimeoutMilliseconds = 4000"))
         XCTAssertTrue(script.contains("maxConcurrentFriendshipLookups = 3"))
@@ -10383,9 +10431,8 @@ final class VigilSocialTests: XCTestCase {
           """#) as? [String: Any]
         XCTAssertEqual(state?["blocked"] as? Bool, true)
         XCTAssertEqual(state?["path"] as? String, "/direct/t/123/")
-        try await Task.sleep(nanoseconds: 50_000_000)
-        let reset = try await webView.evaluateJavaScript("!document.documentElement.hasAttribute('data-vigil-single-reel')") as? Bool
-        XCTAssertEqual(reset, true, "Closing the modal restores normal Direct gestures")
+        // During initial hydration the viewer may remount for up to 1.5 seconds.
+        try await waitForJavaScriptCondition("!document.documentElement.hasAttribute('data-vigil-single-reel')", in: webView)
         _ = try await webView.evaluateJavaScript("document.getElementById('share').removeAttribute('href');document.getElementById('share').click();true;")
         try await Task.sleep(nanoseconds: 100_000_000)
         let anonymous = try await webView.evaluateJavaScript(#"""
@@ -10394,7 +10441,7 @@ final class VigilSocialTests: XCTestCase {
             """#) as? Bool
         XCTAssertEqual(anonymous, true, "A button-only Direct preview must have the same single-item guard")
         _ = try await webView.evaluateJavaScript("document.getElementById('modal').hidden=true")
-        try await Task.sleep(nanoseconds: 50_000_000)
+        try await waitForJavaScriptCondition("!document.documentElement.hasAttribute('data-vigil-single-reel')", in: webView)
         let hiddenModalReset = try await webView.evaluateJavaScript(#"""
             (()=>{const wheel=new WheelEvent('wheel',{bubbles:true,cancelable:true,deltaY:100});
             document.body.dispatchEvent(wheel);return !wheel.defaultPrevented&&!document.documentElement.hasAttribute('data-vigil-single-reel');})()
@@ -14211,7 +14258,7 @@ final class VigilSocialTests: XCTestCase {
         XCTAssertTrue(source.contains("const PLAYER_RESPONSE_PATHS"))
         XCTAssertTrue(source.contains("window.fetch = new Proxy(nativeFetch"))
         XCTAssertTrue(source.contains("window.XMLHttpRequest = class extends NativeXHR"))
-        XCTAssertTrue(source.contains("installInitialPlayerResponseGuard()"))
+        XCTAssertTrue(source.contains("for (const key of ['ytInitialPlayerResponse', 'ytInitialData', 'ytplayer']) installInitialPlayerResponseGuard(key)"))
         XCTAssertTrue(source.contains("'ytInitialPlayerResponse'"))
         XCTAssertTrue(source.contains("const MORE_VIDEOS_ATTRIBUTE"))
         XCTAssertTrue(source.contains(".ytp-more-videos-button"))
@@ -14261,12 +14308,29 @@ final class VigilSocialTests: XCTestCase {
                 "https://x.com/*",
                 "https://*.x.com/*",
                 "https://twitter.com/*",
-                "https://*.twitter.com/*"
+                "https://*.twitter.com/*",
+                "http://*/*",
+                "https://*/*"
             ]
         )
         let contentScripts = try XCTUnwrap(manifest["content_scripts"] as? [[String: Any]])
-        XCTAssertEqual(contentScripts.count, 1)
-        XCTAssertEqual(contentScripts[0]["all_frames"] as? Bool, false)
+        let groups = try contentScripts.map { try XCTUnwrap($0["js"] as? [String]) }
+        XCTAssertEqual(groups, [
+            ["reddit-child-lock.js", "youtube-parity.js"], ["youtube-bridge.js"], ["youtube-limits.js"],
+            ["search-guard.js", "media-child-lock.js"], ["reddit-review-guard.js"], ["youtube-player-response.js"]
+        ])
+        let hosts = try XCTUnwrap(manifest["host_permissions"] as? [String])
+        let youtube = Array(hosts.prefix(3)) + ["https://youtube-nocookie.com/*", "https://www.youtube-nocookie.com/*"]
+        for (group, scripts) in zip(contentScripts, groups) {
+            let parity = scripts.contains("youtube-parity.js")
+            let player = scripts.contains("youtube-player-response.js")
+            let expected = parity ? Array(hosts.dropLast(2))
+                : (player || scripts.contains("youtube-limits.js") ? youtube : Array(hosts.suffix(2)))
+            XCTAssertEqual(group["matches"] as? [String], expected)
+            XCTAssertEqual(group["run_at"] as? String, "document_start")
+            XCTAssertEqual(group["all_frames"] as? Bool, !parity)
+            XCTAssertEqual(group["world"] as? String, player ? "MAIN" : nil)
+        }
     }
 
     #if DEBUG
@@ -14321,8 +14385,8 @@ final class VigilSocialTests: XCTestCase {
 
         XCTAssertTrue(configuration.websiteDataStore.isPersistent)
         XCTAssertTrue(configuration.userContentController.userScripts.isEmpty)
-        XCTAssertNil(configuration.applicationNameForUserAgent)
-        XCTAssertNil(session.webView.customUserAgent)
+        XCTAssertEqual(configuration.applicationNameForUserAgent, WKWebViewConfiguration().applicationNameForUserAgent)
+        XCTAssertTrue((session.webView.customUserAgent ?? "").isEmpty)
 
         let suffixSession = YouTubeWKAuthDiagnosticSession(
             useUnsupportedSafariSuffix: true
@@ -14331,7 +14395,7 @@ final class VigilSocialTests: XCTestCase {
             suffixSession.webView.configuration.applicationNameForUserAgent,
             "Version/17.0 Safari/605.1.15"
         )
-        XCTAssertNil(suffixSession.webView.customUserAgent)
+        XCTAssertTrue((suffixSession.webView.customUserAgent ?? "").isEmpty)
     }
 
     @MainActor

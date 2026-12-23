@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 
 import { execFile } from "node:child_process";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, normalize, resolve } from "node:path";
 import { promisify } from "node:util";
+import { youtubeLocalEngine } from "./youtube-build-connection.mjs";
 import { isDirectRun } from "../src/directRun.js";
 import type { UnknownRecord } from "../src/types.js";
 
@@ -211,6 +212,14 @@ async function listAvailableSimulators(developerDir: string): Promise<unknown> {
   return JSON.parse(stdout);
 }
 
+// A clean checkout has no private connection file. Tests must also never
+// inherit an existing user's watch history or shared connection credentials.
+export async function writeSimulatorYouTubeConfiguration(directory: string): Promise<string> {
+  const path = join(directory, "youtube-connection.json");
+  await writeFile(path, JSON.stringify({ mode: "local", engine: await youtubeLocalEngine(), seed: {} }), { flag: "wx", mode: 0o600 });
+  return path;
+}
+
 async function runTest(udid: string, developerDir: string): Promise<void> {
   const artifactRoot = await mkdtemp(join(tmpdir(), "vigil-social-test-"));
   const derivedDataPath = join(artifactRoot, "DerivedData");
@@ -224,6 +233,7 @@ async function runTest(udid: string, developerDir: string): Promise<void> {
       "-destination", `id=${udid}`,
       "-derivedDataPath", derivedDataPath,
       "-resultBundlePath", resultBundlePath,
+      `VIGIL_YOUTUBE_CONNECTION_FILE=${await writeSimulatorYouTubeConfiguration(artifactRoot)}`,
       "test",
       "CODE_SIGNING_ALLOWED=NO"
     ], {
