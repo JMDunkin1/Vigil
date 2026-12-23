@@ -51,15 +51,24 @@ export function validYouTubeWatchLaterCheckpoint(value: unknown): value is YouTu
     && checkpoint.videoIds.every(id => Boolean(videoId(id)))
     && new Set(checkpoint.videoIds).size === checkpoint.videoIds.length);
 }
+const YOUTUBE_RESET_HOUR = 4;
 let dayFormatter: { timezone: string; formatter: Intl.DateTimeFormat } | undefined;
 function localDay(now: Date, timezone: string): string {
   // Reuse ICU timezone data across short playback leases; keep the cache bounded.
   if (dayFormatter?.timezone !== timezone) {
     dayFormatter = { timezone, formatter: new Intl.DateTimeFormat("en-CA", {
-      timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit"
+      timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", hourCycle: "h23"
     }) };
   }
-  return dayFormatter.formatter.format(now);
+  // Compare the wall-clock hour in the ledger's timezone. Subtracting four
+  // elapsed hours instead would move the reset on daylight-saving days.
+  const { year, month, day, hour } = Object.fromEntries(
+    dayFormatter.formatter.formatToParts(now).map(part => [part.type, part.value])
+  );
+  if (Number(hour) >= YOUTUBE_RESET_HOUR) return `${year}-${month}-${day}`;
+  // Use UTC only for calendar arithmetic, including month and year boundaries.
+  return new Date(Date.UTC(Number(year), Number(month) - 1, Number(day) - 1)).toISOString().slice(0, 10);
 }
 // Video IDs are data keys, including the valid eleven-character "constructor".
 export function playedMilliseconds(day: YouTubeDay, id: string): number {
@@ -70,7 +79,7 @@ export function isPlayedSlotLocked(day: YouTubeDay, id: string): boolean {
   return playedMilliseconds(day, id) > 15_000;
 }
 
-// New and renewed playback reservations share the same local-midnight bound.
+// New and renewed playback reservations share the same 4 AM bound.
 function leaseLifetime(day: YouTubeDay, now: Date): number {
   let lifetime = LEASE_LIFETIME_MS;
   while (lifetime > 0 && localDay(new Date(now.getTime() + lifetime), day.timezone) > day.day) lifetime -= 100;
@@ -93,7 +102,7 @@ export function youtubeAction(state: VigilState, input: YouTubeRequest, now = ne
   const key = localDay(now, timezone);
   // A backwards wall-clock jump must never reopen a prior day.
   if (!state.youtubeLimits || key > state.youtubeLimits.day) {
-    // Carry the latest account snapshot across midnight, not yesterday's
+    // Carry the latest account snapshot across the reset, not yesterday's
     // allowance. Unchanged old playlist entries must not refill today's slots.
     const watchLater = state.youtubeLimits?.watchLater;
     const baselineInitializedAt = state.youtubeLimits?.baselineInitializedAt;
@@ -273,9 +282,9 @@ export function youtubeAction(state: VigilState, input: YouTubeRequest, now = ne
       if (day.lease) return result(false, "Pause playback in the other tab or device first.");
       const remaining = day.usedMs < YOUTUBE_BASE_MS ? YOUTUBE_BASE_MS - day.usedMs : YOUTUBE_GRACE_MS - day.grace.usedMs;
       if (remaining <= 0) return result(false, YOUTUBE_TIME);
-      const untilMidnight = leaseLifetime(day, now);
-      if (untilMidnight <= 0) return result(false, "A new day is starting. Save for today to continue.");
-      const lease = { id: randomUUID(), client, videoId: id, milliseconds: Math.min(YOUTUBE_SEGMENT_MS, remaining, untilMidnight), settledMs: 0, expiresAt: now.getTime() + untilMidnight };
+      const untilReset = leaseLifetime(day, now);
+      if (untilReset <= 0) return result(false, "A new day is starting. Save for today to continue.");
+      const lease = { id: randomUUID(), client, videoId: id, milliseconds: Math.min(YOUTUBE_SEGMENT_MS, remaining, untilReset), settledMs: 0, expiresAt: now.getTime() + untilReset };
       day.lease = lease;
       return result(true, "", { ...lease });
     }

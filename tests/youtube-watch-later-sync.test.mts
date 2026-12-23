@@ -67,10 +67,14 @@ test('first reconciliation imports existing saves and preserves locked, removed 
   assert.equal(f.act({ action: 'save', videoId: ids[4] }).ok, false, 'a removed remote entry cannot refund a used slot');
 });
 
-test('midnight resets the daily allowance while retaining only the last playlist checkpoint', () => {
+test('the 4 AM reset retains the last playlist checkpoint without importing yesterday’s saves', () => {
   const f = ledger();
+  f.act({ action: 'status' }, new Date('2026-10-30T12:00:00Z'));
+  f.state.youtubeLimits!.timezone = 'America/New_York';
   f.sync(ids.slice(0, 4));
-  const tomorrow = new Date('2026-11-02T17:00:00Z');
+  const tomorrow = new Date('2026-11-02T04:00:00-05:00');
+  const before = new Date(tomorrow.getTime() - 1);
+  assert.equal(f.sync(ids.slice(0, 4), before).slots.filter(Boolean).length, 4);
   assert.equal(f.sync(ids.slice(0, 4).reverse(), tomorrow).slots.filter(Boolean).length, 0, 'old entries and sort changes are not new saves');
   assert.equal(f.sync(ids.slice(0, 5), tomorrow).slots[0]!.videoId, ids[4]);
   const restored = JSON.parse(JSON.stringify(f.state));

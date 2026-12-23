@@ -256,3 +256,58 @@ test("video IDs matching inherited names retain numeric playback and lock like a
   assert.equal(state.youtubeLimits!.played[videoId], 15_001);
   assert.equal(act({ action: "status" }).slots[0]?.locked, true);
 });
+
+test('the four YouTube slots and playback budget stay spent through midnight until 4 AM in the saved timezone', () => {
+  for (const [previousDay, reset] of [
+    ['2026-03-07', '2026-03-08T08:00:00Z'], // spring forward, EDT
+    ['2026-10-31', '2026-11-01T09:00:00Z'], // fall back, EST
+    ['2026-12-31', '2027-01-01T09:00:00Z']
+  ]) {
+    const state = defaultState();
+    const boundary = Date.parse(reset);
+    const act = (ms: number, input: YouTubeRequest = { action: 'status' }) =>
+      youtubeAction(state, input, new Date(boundary + ms));
+    act(-48 * 3600_000);
+    state.youtubeLimits!.timezone = 'America/New_York';
+    for (const videoId of ids.slice(0, 4)) {
+      assert.equal(act(-6 * 3600_000, { action: 'save', videoId }).ok, true);
+    }
+    state.youtubeLimits!.usedMs = 12345;
+    for (const offset of [-3 * 3600_000, -1]) {
+      const status = act(offset);
+      assert.equal(status.day, previousDay);
+      assert.equal(status.slots.filter(Boolean).length, 4);
+      assert.equal(status.usedMs, 12345);
+      assert.equal(act(offset, { action: 'save', videoId: ids[4] }).ok, false);
+    }
+    const fresh = act(0);
+    assert.equal(fresh.day, reset.slice(0, 10));
+    assert.equal(fresh.slots.filter(Boolean).length, 0);
+    assert.equal(fresh.usedMs, 0);
+    assert.equal(act(0, { action: 'save', videoId: ids[4] }).ok, true);
+    assert.equal(act(-1).slots[0]?.videoId, ids[4], 'a clock rollback cannot grant another reset');
+  }
+});
+
+test('YouTube can play across midnight but initial and renewed leases cannot cross 4 AM', () => {
+  const { state } = setup();
+  state.youtubeLimits!.timezone = 'Asia/Kathmandu';
+  const at = (iso: string, input: YouTubeRequest) =>
+    youtubeAction(state, { client: 'tab', videoId: ids[0], ...input }, new Date(iso));
+  at('2026-09-09T23:59:56+05:45', { action: 'save' });
+  const overnight = at('2026-09-09T23:59:59+05:45', { action: 'start' }).lease!;
+  assert.ok(overnight.expiresAt > Date.parse('2026-09-10T00:00:00+05:45'));
+  assert.equal(at('2026-09-10T00:00:01+05:45', {
+    action: 'settle', leaseId: overnight.id, playedMs: 1900
+  }).usedMs, 1900);
+  const reset = Date.parse('2026-09-10T04:00:00+05:45');
+  const start = at('2026-09-10T03:59:58+05:45', { action: 'start' }).lease!;
+  assert.ok(start.expiresAt <= reset);
+  const renewed = at('2026-09-10T03:59:59+05:45', {
+    action: 'renew', leaseId: start.id, playedMs: 1000
+  }).lease!;
+  assert.ok(renewed.expiresAt <= reset);
+  assert.equal(at('2026-09-10T04:00:00+05:45', {
+    action: 'renew', leaseId: start.id, playedMs: 1900
+  }).ok, false);
+});
