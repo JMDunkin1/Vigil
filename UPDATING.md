@@ -203,3 +203,52 @@ simulator-only copy of the app with the matching runtime's loader, signs
 that copy for Simulator, verifies the installed helper against the original,
 and checks the app's signature. Vigil still asks Safari to verify and reload
 the filter. The helper stays out of the repository and phone builds.
+
+## Browser ads, redirects and pop-ups
+
+Vigil Companion for Chrome and Vigil Focused Web Controls for Safari use their
+existing permissions. The browser blocks dedicated pop-up ad hosts and
+host-specific document rules even on HTTP redirect hops. General advertising
+and tracking rules apply to subresources. A document-start script also rejects
+unsolicited windows, invisible links and cancelable, unrequested cross-site
+navigations. Normal link destinations, browser history and common sign-in and
+checkout flows remain subject to all existing Vigil restrictions. Unlisted
+server-side redirects can still get through. Script-driven links and unusual
+authentication flows can be mistaken for ads.
+
+Full refreshes use the [pinned uBlock Origin Lite compiler](third_party/ubol/README.md)
+and the [core and Badware risks lists](https://github.com/uBlockOrigin/uAssets/tree/master/filters)
+alongside EasyList, EasyPrivacy and HaGeZi. Popup filters are evaluated
+separately for new windows and suspicious scripted redirects. Site-specific
+cosmetics and exceptions are applied locally. See the [implementation notes](research/2026-12-26-ad-filtering.md)
+for coverage and limitations.
+
+The background worker checks EasyList, EasyPrivacy and HaGeZi for new domains
+on startup or navigation when
+eight hours have elapsed. Requests use fixed list URLs without credentials or
+referrers. A rejected update leaves the installed rules intact and retries
+after two hours of elapsed time on the next wake. Only block actions in the
+reserved dynamic ID range 50000–54499 may be replaced. Chrome extension options
+and the Safari toolbar panel show the last successful check or retry status.
+
+Run `npm run ads:refresh` to replace the full offline snapshot, then
+`npm run build` to generate Chrome's grouped rules and the Safari updater.
+`npm run agent:update:safari` and `npm run package:extension` already refresh
+the snapshot with offline fallback. Full snapshots also refresh URL paths,
+cosmetic selectors, expired bundled domains and list exceptions. A list change
+beyond the size or turnover limits requires review before shipping a new
+snapshot. Site-specific popup, timer, navigation and refresh filters use
+local implementations. No remote code, style declarations, allow actions
+or redirect actions are installed. Run `node scripts/test-ad-filters-webkit.mjs`
+on macOS to check the actual WebKit rules and scripts against a local server.
+
+The rule data is adapted from [EasyList](https://easylist.to/easylist/easylist.txt)
+and [EasyPrivacy](https://easylist.to/easylist/easyprivacy.txt) by The EasyList
+authors under their [GPLv3 option](https://easylist.to/pages/licence.html),
+and [HaGeZi Pop-Up Ads](https://github.com/hagezi/dns-blocklists#popupads)
+under [GPLv3](https://github.com/hagezi/dns-blocklists/blob/main/LICENSE).
+The uAssets filter data is from [uBlock Origin](https://github.com/uBlockOrigin/uAssets)
+under [GPLv3](https://github.com/uBlockOrigin/uAssets/blob/master/LICENSE).
+The adapter in `scripts/compile-ad-filters.mjs` selects supported rules,
+narrows them for site exceptions and merges overlapping domains. These
+licenses apply to the respective filter data.

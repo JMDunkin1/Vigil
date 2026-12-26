@@ -9,7 +9,7 @@ export { DEFAULT_FILTER_BYPASS_BLOCKED_SITES, DEFAULT_HTTP_FILTER_BYPASS_BLOCKED
 
 export const APP_NAME = "Vigil";
 export const PORT = Number(process.env.VIGIL_PORT || 8787);
-export const REQUIRED_EXTENSION_VERSION = "0.3.21";
+export const REQUIRED_EXTENSION_VERSION = "0.3.24";
 export const BUILT_IN_CHROME_EXTENSION_ID = "pioggnehmhgehdlncoddbhcbcjmmcpge";
 export const STORE_CHROME_EXTENSION_ID = "onmphjimnjpdjoiajahghcjbnkjihhdh";
 export const DEFAULT_ADULT_BLOCKLIST_SOURCE_ID = "blocklistproject-porn";

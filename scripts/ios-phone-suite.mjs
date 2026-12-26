@@ -71,6 +71,8 @@ const PHONE_SOURCE_FILES = [
   "extension/reddit-review-guard.ts",
   "src/redditReview.ts",
   "src/contextualExplicitSearch.ts",
+  "src/adFilters.ts",
+  "scripts/build-ad-filters.mts",
   "src/fmhyDirectory.ts",
   "src/fmhyHosts.json",
   "src/fmhyAnimeHosts.json",
@@ -1951,6 +1953,14 @@ export async function verifyBundledYouTubeInteractionExtension(appPath, parentBu
   if (!playerResponseBytes.equals(await readFile(join(ROOT, "ios/VigilSocial/VigilYouTubeInteractionExtension/Resources/youtube-player-response.js")))) {
     throw new Error("Stale or substituted YouTube player-response guard; refusing companion update.");
   }
+  const adFilterBytes = [];
+  for (const name of ["ad-rules.json", "ad-cosmetics.js", "ad-refresh.js", "ad-navigation.js"]) {
+    const bundled = await readFile(join(extensionPath, name));
+    if (!bundled.equals(await readFile(join(ROOT, "ios/VigilSocial/VigilYouTubeInteractionExtension/Resources", name)))) {
+      throw new Error(`Stale or substituted Safari ad filter resource: ${name}.`);
+    }
+    adFilterBytes.push(bundled);
+  }
   const redditReviewBytes = [];
   for (const name of ["reddit-review-background.js", "reddit-review-guard.js", "reddit-review-blocked.html", "reddit-navigation-rules.json"]) {
     const [bundled, iosSource, generated] = await Promise.all([
@@ -2004,7 +2014,7 @@ export async function verifyBundledYouTubeInteractionExtension(appPath, parentBu
   }
   return {
     bundleIdentifier: expectedIdentifier,
-    sha256: sha256(Buffer.concat([manifestBytes, scriptBytes, playerResponseBytes, redditBytes, mediaBytes, searchBytes, ...blockedPageBytes, ...redditReviewBytes, blockerBytes])),
+    sha256: sha256(Buffer.concat([manifestBytes, scriptBytes, playerResponseBytes, redditBytes, mediaBytes, searchBytes, ...blockedPageBytes, ...redditReviewBytes, ...adFilterBytes, blockerBytes])),
     contentBlockerSha256: sha256(blockerBytes),
     redditReviewResources,
     manifestVersion: manifest.manifest_version,
@@ -2032,11 +2042,14 @@ export function validYouTubeInteractionManifest(manifest) {
   return manifest?.manifest_version === 3
     && JSON.stringify(manifest.host_permissions) === JSON.stringify([...expectedHosts, "http://*/*", "https://*/*"])
     && JSON.stringify(manifest.permissions) === JSON.stringify(["nativeMessaging", "webNavigation", "storage", "tabs", "declarativeNetRequest"])
-    && JSON.stringify(manifest.declarative_net_request) === JSON.stringify({ rule_resources: [{ id: "vigil_reddit_navigation", enabled: true, path: "reddit-navigation-rules.json" }] })
-    && JSON.stringify(manifest.background) === JSON.stringify({ scripts: ["reddit-review-background.js", "youtube-background.js"] })
+    && JSON.stringify(manifest.declarative_net_request) === JSON.stringify({ rule_resources: [{ id: "vigil_reddit_navigation", enabled: true, path: "reddit-navigation-rules.json" },
+      { id: "vigil_ads_privacy", enabled: true, path: "ad-rules.json" }] })
+    && JSON.stringify(manifest.background) === JSON.stringify({ scripts: ["reddit-review-background.js", "youtube-background.js", "ad-refresh.js"] })
     && JSON.stringify(manifest.web_accessible_resources) === JSON.stringify([{ resources: ["blocked.html", "blocked.css", "reddit-review-blocked.html", "search-break.html"], matches: ["http://*/*", "https://*/*"] }])
-    && scripts.length === 6
-    && scripts.every((script, index) => script?.run_at === "document_start" && (index === 5 ? script.world === "MAIN" : script.world === undefined))
+    && scripts.length === 8
+    && JSON.stringify(scripts[7]) === JSON.stringify({ matches: ["http://*/*", "https://*/*"], js: ["ad-navigation.js"], run_at: "document_start", all_frames: true, world: "MAIN" })
+    && JSON.stringify(scripts[6]) === JSON.stringify({ matches: ["http://*/*", "https://*/*"], js: ["ad-cosmetics.js"], run_at: "document_start", all_frames: true })
+    && scripts.every((script, index) => script?.run_at === "document_start" && (index === 5 || index === 7 ? script.world === "MAIN" : script.world === undefined))
     && JSON.stringify(scripts[5]?.matches) === JSON.stringify([...expectedHosts.slice(0, 3), "https://youtube-nocookie.com/*", "https://www.youtube-nocookie.com/*"])
     && JSON.stringify(scripts[5]?.js) === JSON.stringify(["youtube-player-response.js"])
     && scripts[5]?.all_frames === true

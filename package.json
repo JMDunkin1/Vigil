@@ -19,7 +19,7 @@
     "package:update-protocol-bridge": "npm run build && node dist/runtime/scripts/package-update-protocol-bridge.mjs",
     "dist:mac": "npm run build && npm run package:mac:dmg",
     "package:mac:dmg": "node scripts/prepare-mac-output.mjs && node scripts/package-mac.mjs dmg && node scripts/hide-mac-build.mjs",
-    "package:extension": "npm run build && node scripts/package-browser-extension.mjs",
+    "package:extension": "node scripts/refresh-ad-filters.mjs --offline-ok && npm run build && node scripts/package-browser-extension.mjs",
     "package:extension:release": "npm run build && node scripts/package-browser-extension.mjs --release",
     "extension:chatgpt": "npm run build && node dist/runtime/scripts/managed-chatgpt-extension.mjs",
     "build:mac:signed": "npm run build && node scripts/prepare-mac-output.mjs && node scripts/package-mac-signed.mjs dir --universal && node scripts/hide-mac-build.mjs",
@@ -85,8 +85,9 @@
     "install:system-guardian": "npm run build && sudo env PATH=\"$PATH\" node dist/runtime/scripts/install-system-guardian.mjs",
     "retire:legacy-guardians": "npm run build && node dist/runtime/scripts/retire-legacy-guardians.mjs",
     "agent:update:linkedin": "node scripts/ios-phone-suite.mjs update --edition personal --app linkedin",
+    "ads:refresh": "node scripts/refresh-ad-filters.mjs",
     "fmhy:refresh": "node scripts/refresh-fmhy.mjs",
-    "agent:update:safari": "node scripts/update-adult-blocklist.mjs && node scripts/refresh-fmhy.mjs --offline-ok && npm run build && node scripts/update-safari-extension.mjs --install"
+    "agent:update:safari": "node scripts/update-adult-blocklist.mjs && node scripts/refresh-fmhy.mjs --offline-ok && node scripts/refresh-ad-filters.mjs --offline-ok && npm run build && node scripts/update-safari-extension.mjs --install"
   },
   "engines": {
     "node": ">=22.6"

@@ -41,6 +41,10 @@ jobs:
           PYIOSBACKUP_PYTHON: python
         run: npm run check
 
+      - name: Test ad and redirect filtering in WebKit
+        timeout-minutes: 4
+        run: node scripts/test-ad-filters-webkit.mjs
+
       - name: Test Instagram Send panel WebKit containment
         timeout-minutes: 3
         run: node scripts/test-instagram-send-webkit.mjs

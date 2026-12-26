@@ -23,7 +23,8 @@ export async function verifySafariResources(sourceResources, bundleResources) {
   const manifest = JSON.parse(await readFile(join(sourceResources, 'manifest.json'), 'utf8'));
   // Derive all executable resources from the manifest as well as checking the
   // canonical assets, so adding a script cannot silently omit deployment checks.
-  const names = new Set([...resources, ...safariManifestScripts(manifest)]);
+  const names = new Set([...resources, ...safariManifestScripts(manifest),
+    ...manifest.declarative_net_request.rule_resources.map(resource => resource.path)]);
   for (const name of names) {
     const source = await readFile(join(sourceResources, name));
     let bundled;

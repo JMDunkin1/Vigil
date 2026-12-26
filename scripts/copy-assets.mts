@@ -1,3 +1,4 @@
+import { buildAdFilters } from "./build-ad-filters.mjs";
 import { cp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -251,3 +252,4 @@ await cp(mediaGuardPath, join(runtimeRoot, "extension/media-child-lock.js"));
 // A normal build must refresh Safari's generated guards too, so the two
 // installations cannot drift merely because a separate generator was omitted.
 await writeGeneratedIosSafariGuard();
+await buildAdFilters(runtimeRoot, dirname(safariBackgroundPath));

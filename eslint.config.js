@@ -5,6 +5,7 @@ export default [
   {
     ignores: [
       "build/**",
+      "third_party/ubol/**",
       "data/**",
       "dist/**",
       "dist.nosync/**",

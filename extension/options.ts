@@ -127,6 +127,7 @@ async function loadOptions() {
 
 async function checkStaticProtection(): Promise<boolean> {
   setDiagnostic(filterCheck, "Checking...");
+  void checkAdFilters();
   const report = await verifyVigilStaticRules(chrome);
   filterCheck.dataset.verified = String(report.ok);
   filterCheck.dataset.rules = String(report.totalRules);
@@ -242,4 +243,22 @@ interface PairingResponse {
     originEnv?: string | null;
     idEnv?: string | null;
   };
+}
+
+
+async function checkAdFilters() {
+  const line = document.getElementById("adCheck");
+  if (!line) return;
+  try {
+    const sets = await chrome.declarativeNetRequest.getEnabledRulesets();
+    if (!sets.includes("vigil_ads_privacy")) {
+      line.textContent = "Ad filters unavailable.";
+      return;
+    }
+    const { adRefresh } = await chrome.storage.local.get("adRefresh") as { adRefresh?: { checked?: number; retry?: boolean } };
+    const detail = adRefresh?.checked ? "Checked " + new Date(adRefresh.checked).toLocaleDateString() + "." : "Using bundled lists.";
+    line.textContent = "Ad, tracker and redirect filters enabled. " + detail + (adRefresh?.retry ? " Update will retry." : "");
+  } catch {
+    line.textContent = "Could not verify ad filters.";
+  }
 }

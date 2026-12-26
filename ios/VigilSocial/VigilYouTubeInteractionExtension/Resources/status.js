@@ -13,7 +13,23 @@ const timeout = promise => {
     timer = setTimeout(() => reject(new Error('The check timed out.')), 6500);
   })]).finally(() => clearTimeout(timer));
 };
+async function checkAdFilters() {
+  const line = document.getElementById('ad-status');
+  try {
+    const sets = await browser.declarativeNetRequest.getEnabledRulesets();
+    if (!sets.includes('vigil_ads_privacy')) {
+      line.textContent = 'Ad filters are unavailable. Check the Vigil extension in Safari.';
+      return;
+    }
+    const { adRefresh } = await browser.storage.local.get('adRefresh');
+    const detail = adRefresh?.checked ? 'Checked ' + new Date(adRefresh.checked).toLocaleDateString() + '.' : 'Using bundled lists.';
+    line.textContent = 'Ad, tracker and redirect filters enabled. ' + detail + (adRefresh?.retry ? ' Update will retry.' : '');
+  } catch {
+    line.textContent = 'Could not verify ad filters in Safari.';
+  }
+}
 async function check() {
+  void checkAdFilters();
   statusLine.textContent = 'Checking this page…';
   details.textContent = '';
   watchLaterTools.hidden = true;

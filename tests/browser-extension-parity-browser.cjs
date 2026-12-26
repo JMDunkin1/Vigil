@@ -42,6 +42,7 @@ async function main() {
   ));
   async function load(url, frameOnly = false) {
     await win.loadURL(url);
+    await win.webContents.executeJavaScript(fs.readFileSync(path.join(root,'ad-navigation.js'),'utf8'));
     const names = frameOnly ? manifest.content_scripts.filter(entry => entry.all_frames && entry.world !== 'MAIN'
       && !entry.js.includes('youtube-bridge.js')).flatMap(entry => entry.js) : scripts;
     await win.webContents.executeJavaScriptInIsolatedWorld(999, [
@@ -55,10 +56,21 @@ async function main() {
     assert.equal(await win.webContents.executeJavaScript('getComputedStyle(document.body).visibility'), 'visible');
     assert.equal(win.webContents.getURL(), 'https://catalog.example/');
 
+    assert.deepEqual(await win.webContents.executeJavaScript(`(() => {
+      const ad = document.createElement('div');
+      ad.className = 'ad-banner';
+      document.body.append(ad);
+      return [getComputedStyle(ad).display, getComputedStyle(document.getElementById('safe')).display];
+    })()`), ['none', 'inline'], 'hide a late ad while preserving ordinary links');
+
+    await win.webContents.executeJavaScript("setTimeout(() => location.assign('https://unexpected-ad.example/track'), 0); void 0");
+    await new Promise(resolve => setTimeout(resolve, 150));
+    assert.equal(win.webContents.getURL(), 'https://catalog.example/', 'stop unprompted cross-site navigation');
+
     for (const query of ['honeytoon', 'adult manhwa', 'mature webtoon', 'p.o.r.n', 'spicy clips', 'naked girls']) {
       await load('https://catalog.example/');
       await win.webContents.executeJavaScript(`document.querySelector('input').value=${JSON.stringify(query)}; document.querySelector('input').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));`);
-      await waitFor(() => win.webContents.getURL() === 'https://vigil-fixture.test/blocked', `keyword ${query}`);
+      await waitFor(() => !win.webContents.isLoading() && win.webContents.getURL() === 'https://vigil-fixture.test/blocked', `keyword ${query}`);
     }
     for (const query of ['manhwa', 'Middlesex gardening', 'adult education video', 'uncensored interview', 'banana cream pie video']) {
       await load('https://catalog.example/');
@@ -68,7 +80,7 @@ async function main() {
     }
     await load('https://catalog.example/');
     await win.webContents.executeJavaScript(`history.pushState({},'', '/search?q=%2568%256F%256E%2565%2579%2574%256F%256F%256E');`);
-    await waitFor(() => win.webContents.getURL() === 'https://vigil-fixture.test/blocked', 'encoded SPA keyword');
+    await waitFor(() => !win.webContents.isLoading() && win.webContents.getURL() === 'https://vigil-fixture.test/blocked', 'encoded SPA keyword');
 
     // An opaque shared-file URL loses its explicit card label in a new tab.
     // Middle-click must therefore enforce that label in the originating page.
@@ -79,14 +91,14 @@ async function main() {
       anchor.textContent = 'Nude girls photos';
       !anchor.dispatchEvent(new MouseEvent('auxclick',{button:1,bubbles:true,cancelable:true}));
     `), true, 'middle-click cancels the explicit opaque-file link');
-    await waitFor(() => win.webContents.getURL() === 'https://vigil-fixture.test/blocked', 'middle-click explicit card');
+    await waitFor(() => !win.webContents.isLoading() && win.webContents.getURL() === 'https://vigil-fixture.test/blocked', 'middle-click explicit card');
 
     // Only the all-frame manifest groups are present in an embedded document.
     await load('https://reader.toomics.com/chapter', true);
-    await waitFor(() => win.webContents.getURL() === 'https://vigil-fixture.test/blocked', 'offline Toomics subdomain');
+    await waitFor(() => !win.webContents.isLoading() && win.webContents.getURL() === 'https://vigil-fixture.test/blocked', 'offline Toomics subdomain');
     await load('https://catalog.example/', true);
     await win.webContents.executeJavaScript(`document.querySelector('input').value='honeytoon'; document.querySelector('form').requestSubmit();`);
-    await waitFor(() => win.webContents.getURL() === 'https://vigil-fixture.test/blocked', 'embedded POST search');
+    await waitFor(() => !win.webContents.isLoading() && win.webContents.getURL() === 'https://vigil-fixture.test/blocked', 'embedded POST search');
     console.log('Packaged Chrome scripts passed Chromium isolated-world startup, keyword actions, ordinary searches, encoded SPA navigation and all-frame domain/POST protection.');
     completed = true;
   } finally { win.destroy(); }

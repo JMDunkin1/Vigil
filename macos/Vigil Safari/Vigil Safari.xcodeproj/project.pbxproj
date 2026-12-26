@@ -8,6 +8,10 @@
 
 /* Begin PBXBuildFile section */
 		ABCE0000000000000000000B = {isa = PBXBuildFile; fileRef = ABCE0000000000000000000C; };
+		ADE000000000000000000005 = {isa = PBXBuildFile; fileRef = ADE000000000000000000006; };
+		ADE000000000000000000007 = {isa = PBXBuildFile; fileRef = ADE000000000000000000008; };
+		ADE000000000000000000003 = {isa = PBXBuildFile; fileRef = ADE000000000000000000004; };
+		ADE000000000000000000001 = {isa = PBXBuildFile; fileRef = ADE000000000000000000002; };
 		ABCE00000000000000000009 /* youtube-player-response.js in Resources */ = {isa = PBXBuildFile; fileRef = ABCE0000000000000000000A /* youtube-player-response.js */; };
 		ABD000000000000000000002 = {isa = PBXBuildFile; fileRef = ABD100000000000000000002; };
 		ABD000000000000000000001 = {isa = PBXBuildFile; fileRef = ABD100000000000000000001; };
@@ -67,6 +71,10 @@
 
 /* Begin PBXFileReference section */
 		ABCE0000000000000000000C = {isa = PBXFileReference; lastKnownFileType = text.json; path = "Vigil Safari Extension/Resources/reddit-navigation-rules.json"; sourceTree = SOURCE_ROOT; };
+		ADE000000000000000000006 = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = "Vigil Safari Extension/Resources/ad-refresh.js"; sourceTree = SOURCE_ROOT; };
+		ADE000000000000000000008 = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = "Vigil Safari Extension/Resources/ad-navigation.js"; sourceTree = SOURCE_ROOT; };
+		ADE000000000000000000004 = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = "Vigil Safari Extension/Resources/ad-cosmetics.js"; sourceTree = SOURCE_ROOT; };
+		ADE000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = text.json; path = "Vigil Safari Extension/Resources/ad-rules.json"; sourceTree = SOURCE_ROOT; };
 		ABCE0000000000000000000A /* youtube-player-response.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = "Vigil Safari Extension/Resources/youtube-player-response.js"; sourceTree = SOURCE_ROOT; };
 		ABD100000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = "Vigil Safari Extension/Resources/search-break-page.js"; sourceTree = SOURCE_ROOT; };
 		ABD100000000000000000001 = {isa = PBXFileReference; lastKnownFileType = text.html; path = "Vigil Safari Extension/Resources/search-break.html"; sourceTree = SOURCE_ROOT; };
@@ -285,7 +293,7 @@
 		4E7932313056217D00E63426 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
-			files = (ABCE00000000000000000009 /* youtube-player-response.js in Resources */, ABD000000000000000000002, ABD000000000000000000001, ABCE00000000000000000001, ABCE00000000000000000007, ABCE00000000000000000005, ABCE0000000000000000000B, ABCE00000000000000000003, ABCD00000000000000000005, ABCD00000000000000000009, ABCD00000000000000000007, ABCD00000000000000000003, ABCD00000000000000000001,
+			files = (ABCE00000000000000000009 /* youtube-player-response.js in Resources */, ABD000000000000000000002, ABD000000000000000000001, ABCE00000000000000000001, ABCE00000000000000000007, ABCE00000000000000000005, ABCE0000000000000000000B, ADE000000000000000000005, ADE000000000000000000007, ADE000000000000000000003, ADE000000000000000000001, ABCE00000000000000000003, ABCD00000000000000000005, ABCD00000000000000000009, ABCD00000000000000000007, ABCD00000000000000000003, ABCD00000000000000000001,
 				4E79324D3056217D00E63426 /* youtube-limits.js in Resources */,
 				4E79324C3056217D00E63426 /* youtube-parity.js in Resources */,
 				4E79324E3056217D00E63426 /* manifest.json in Resources */,

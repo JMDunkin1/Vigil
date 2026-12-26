@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Vigil Focused Web Controls",
-  "version": "0.1.10",
-  "description": "Keeps Reddit limited to one externally searched post, preserves explicit-content protection, and adds focused YouTube controls.",
+  "version": "0.1.13",
+  "description": "Blocks ads and trackers, protects searches and keeps Reddit and YouTube focused.",
   "host_permissions": [
     "https://youtube.com/*",
     "https://www.youtube.com/*",
@@ -102,6 +102,29 @@
       "run_at": "document_start",
       "all_frames": true,
       "world": "MAIN"
+    },
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "ad-cosmetics.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": true
+    },
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "ad-navigation.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": true,
+      "world": "MAIN"
     }
   ],
   "web_accessible_resources": [
@@ -128,11 +151,12 @@
   "background": {
     "scripts": [
       "reddit-review-background.js",
-      "youtube-background.js"
+      "youtube-background.js",
+      "ad-refresh.js"
     ]
   },
   "action": {
-    "default_title": "Vigil YouTube Controls",
+    "default_title": "Vigil",
     "default_popup": "status.html",
     "default_icon": {
       "32": "icons/toolbar.png"
@@ -150,6 +174,11 @@
         "id": "vigil_reddit_navigation",
         "enabled": true,
         "path": "reddit-navigation-rules.json"
+      },
+      {
+        "id": "vigil_ads_privacy",
+        "enabled": true,
+        "path": "ad-rules.json"
       }
     ]
   }

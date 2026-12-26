@@ -16,7 +16,7 @@ const ARCHIVE_NAME = "store-upload.zip";
 const PACKAGE_FILES = new Set([
   "manifest.json", "background.js", "content.js", "options.html", "options.js", "options.css",
   "blocked.html", "blocked.css", "blocked.js", "blocked-navigation.js", "rules.json",
-  "browser-protection-rules.json", "reddit-navigation-rules.json",
+  "ad-navigation.js", "ad-rules.json", "ad-cosmetics.js", "browser-protection-rules.json", "reddit-navigation-rules.json",
   "reddit-review-background.js", "reddit-review-guard.js", "reddit-review-blocked.html",
   "reddit-child-lock.js", "google-safe-search.js", "media-child-lock.js",
   "youtube-bridge.js", "youtube-limits.js", "search-break.html", "search-break.js",

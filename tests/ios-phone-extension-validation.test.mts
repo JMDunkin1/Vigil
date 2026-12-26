@@ -17,6 +17,10 @@ const manifest = JSON.parse(await readFile(join(resources, "manifest.json"), "ut
 assert.equal(validYouTubeInteractionManifest(manifest), true);
 assert.equal(validYouTubeInteractionManifest(null), false);
 const mutations: Array<[string, (value: typeof manifest) => void]> = [
+  ["missing ad rules", value => { value.declarative_net_request.rule_resources.pop(); }],
+  ["missing ad updater", value => { value.background.scripts.pop(); }],
+  ["missing redirect guard", value => { value.content_scripts.pop(); }],
+  ["missing ad cosmetics", value => { value.content_scripts.splice(6, 1); }],
   ["missing review guard", value => { value.content_scripts.splice(4, 1); }],
   ["review guard misses frames", value => { value.content_scripts[4].all_frames = false; }],
   ["review guard starts too late", value => { value.content_scripts[4].run_at = "document_idle"; }],
@@ -71,7 +75,7 @@ if (process.platform === "darwin") {
         sha256: createHash("sha256").update(bytes).digest("hex"), bytes: bytes.byteLength
       }, `receipt fingerprints ${name}`);
     }
-    for (const name of [...reviewAssets, "manifest.json", "youtube-parity.js", "youtube-background.js", "youtube-player-response.js"]) {
+    for (const name of [...reviewAssets, "ad-rules.json", "ad-cosmetics.js", "ad-refresh.js", "ad-navigation.js", "manifest.json", "youtube-parity.js", "youtube-background.js", "youtube-player-response.js"]) {
       const file = join(extension, name);
       const original = await readFile(file);
       await writeFile(file, Buffer.concat([original, Buffer.from("\n/* stale resource */\n")]));
