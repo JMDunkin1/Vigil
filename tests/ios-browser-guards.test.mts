@@ -7,6 +7,9 @@ import { recordValue } from "./test-helpers.mjs";
 const safari = "com.apple.mobilesafari";
 const companion = "tech.caseline.vigil.instagram";
 const chatgpt = "com.openai.chat";
+const kalshi = "com.kalshi.mobile";
+const sheet = "com.apple.SafariViewService";
+assert.ok(IOS_UNGUARDED_BROWSER_BUNDLE_IDS.includes(sheet), "target the in-app Safari service independently of Safari");
 const unavailableApps = [...IOS_UNGUARDED_BROWSER_BUNDLE_IDS, "com.valvesoftware.Steam"];
 const customBlock = "example.previously.blocked";
 assert.ok(!defaultState().deviceControls.ios.blockedAppBundleIds.includes(chatgpt));
@@ -41,7 +44,7 @@ for (const focused of [false, true]) for (const mode of ["denylist", "allowlist"
     enabled: true,
     mode,
     blockedAppBundleIds: [customBlock],
-    allowedAppBundleIds: [safari, companion, chatgpt, ...unavailableApps]
+    allowedAppBundleIds: [safari, companion, chatgpt, kalshi, ...unavailableApps]
   };
   state.profiles[0]!.mode = mode === "allowlist" ? "allowlist" : "blocklist";
   if (focused) state.activeSessions.phone = {
@@ -64,6 +67,7 @@ for (const focused of [false, true]) for (const mode of ["denylist", "allowlist"
   assert.equal(appList.includes(safari), effectiveAllowlist, "guarded Safari must remain available");
   assert.equal(appList.includes(companion), effectiveAllowlist, "guarded Vigil companion must remain available");
   assert.equal(appList.includes(chatgpt), effectiveAllowlist, "ChatGPT must be available by default and when explicitly allowed in focus");
+  assert.equal(appList.includes(kalshi), effectiveAllowlist, "the Safari sheet experiment must not restrict Kalshi itself");
   assert.ok(payloads.some(value => value.PayloadType === "com.apple.webcontent-filter" && value.FilterType === "BuiltIn" && value.AutoFilterEnabled === true), "blocking browsers must preserve supervised web filtering");
 }
 

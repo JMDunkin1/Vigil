@@ -453,6 +453,9 @@ export const BRICK_ALLOWED_SITES = [
 ];
 
 export const IOS_UNGUARDED_BROWSER_BUNDLE_IDS = [
+  // Experimental restriction for Safari sheets in third-party apps. iOS may
+  // ignore a hidden service here. Keep standalone Safari and its guards intact.
+  "com.apple.SafariViewService",
   "com.google.chrome.ios",
   "org.mozilla.ios.Firefox",
   "org.mozilla.ios.Focus",
