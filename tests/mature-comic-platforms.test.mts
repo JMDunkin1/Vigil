@@ -5,7 +5,8 @@ import {
   DEFAULT_FILTER_BYPASS_BLOCKED_SITES,
   DEFAULT_MATURE_ART_BLOCKED_SITES,
   DEFAULT_MATURE_COMIC_BLOCKED_SITES,
-  DEFAULT_PRIORITY_ADULT_BLOCKED_SITES
+  DEFAULT_PRIORITY_ADULT_BLOCKED_SITES,
+  PUBLIC_FILE_BLOCKED_SITES
 } from "../src/priorityBlockedDomains.js";
 import { buildIosConfigurationProfile, iosPolicyTargets } from "../src/iosProfiles.js";
 import { shouldBlockSite } from "../src/policy.js";
@@ -59,6 +60,21 @@ for (const unrelatedHost of ["comicland.org.example.org", "notcomicland.org", "m
   assert.equal(shouldBlockSite(normal, unrelatedHost), false, unrelatedHost);
 }
 const targets = iosPolicyTargets(state);
+assert.deepEqual([...PUBLIC_FILE_BLOCKED_SITES].sort(), [
+  "gofile.io", "gofile.today", "justpaste.it", "rentry.co", "scribd.com"
+]);
+for (const domain of PUBLIC_FILE_BLOCKED_SITES) {
+  assert.equal(shouldBlockSite(normal, domain + ".example.org"), false);
+  for (const focus of state.profiles) {
+    assert.ok(shouldBlockSite(focus, domain), focus.id + ": " + domain);
+    assert.ok(shouldBlockSite(focus, "cdn.reader." + domain), domain);
+  }
+  for (const scheme of ["http", "https"]) {
+    const url = scheme + "://www." + domain + "/document/ordinary";
+    assert.ok(evaluateExtensionCheck(state, usageFixture({}), { url, event: "navigation" }, now).blocked, url);
+    assert.ok(targets.supplementalDeniedUrls.includes(scheme + "://" + domain + "/"), domain);
+  }
+}
 assert.ok(targets.deniedUrls.length <= 500);
 assert.ok(targets.supplementalDeniedUrls.length >= DEFAULT_MATURE_COMIC_BLOCKED_SITES.length * 2,
   "the supplemental payload retains every comic deny alongside displaced priority rules");

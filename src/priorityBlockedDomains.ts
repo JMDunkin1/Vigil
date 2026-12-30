@@ -512,6 +512,15 @@ export const DEFAULT_ADULT_PRODUCT_BLOCKED_SITES = [
   "realdoll.com"
 ] as const;
 
+// Reported file and reader surfaces only. Search inventories are broader.
+export const PUBLIC_FILE_BLOCKED_SITES = [
+  "gofile.io",
+  "gofile.today",
+  "scribd.com",
+  "justpaste.it",
+  "rentry.co"
+] as const;
+
 /**
  * Adult and mixed-content domains absent from the bulk source or beyond the
  * Personal edition preload. These stay domain-only so ordinary site names
@@ -567,5 +576,6 @@ export const DEFAULT_PRIORITY_ADULT_BLOCKED_SITES = [
   "sniffies.com",
   ...DEFAULT_MATURE_ART_BLOCKED_SITES,
   ...DEFAULT_ADULT_PRODUCT_BLOCKED_SITES,
-  ...DEFAULT_MATURE_COMIC_BLOCKED_SITES
+  ...DEFAULT_MATURE_COMIC_BLOCKED_SITES,
+  ...PUBLIC_FILE_BLOCKED_SITES
 ] as const;

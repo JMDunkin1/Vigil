@@ -17,7 +17,7 @@ import {
   SOFT_BLOCK_PROFILE_ID,
   defaultState
 } from "./defaults.js";
-import { DEFAULT_ADULT_PRODUCT_BLOCKED_SITES, DEFAULT_MATURE_ART_BLOCKED_SITES, DEFAULT_MATURE_COMIC_BLOCKED_SITES } from "./priorityBlockedDomains.js";
+import { DEFAULT_ADULT_PRODUCT_BLOCKED_SITES, DEFAULT_MATURE_ART_BLOCKED_SITES, DEFAULT_MATURE_COMIC_BLOCKED_SITES, PUBLIC_FILE_BLOCKED_SITES } from "./priorityBlockedDomains.js";
 import { parseBoolean } from "./booleans.js";
 import { APPLE_CONTENT_FILTER_PERMITTED_URLS } from "./appleContentFilterExceptions.js";
 import { adultBlocklistPreloadDomains } from "./adultBlocklist.js";
@@ -47,6 +47,7 @@ const MAX_DENY_URLS = 500;
 const MIN_BULK_ADULT_DENY_URLS = 6;
 // Preserve the existing bypass-domain breadth as the adult overlay grows.
 const IOS_SUPPLEMENTAL_ADULT_BLOCKED_SITES = [
+  ...PUBLIC_FILE_BLOCKED_SITES,
   ...DEFAULT_MATURE_COMIC_BLOCKED_SITES,
   ...DEFAULT_MATURE_ART_BLOCKED_SITES,
   ...DEFAULT_ADULT_PRODUCT_BLOCKED_SITES
