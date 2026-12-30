@@ -37,7 +37,13 @@ export function policyFreshnessProblems(options?: {
 }): string[];
 export function preservedPolicyReceipt(receipt: unknown): { policyFingerprint: string; policyArtifactHash: string };
 export function receiptPhoneEdition(receipt: unknown): "personal" | "enhanced";
-export function policyInstallConfirmed(previous: unknown, current: unknown, fingerprint: string): boolean;
+interface PolicyInstallation { name: string; uuid: string; payloadTypes: string[] }
+export function freshSafariInstallation<T extends { PayloadContent: Record<string, unknown>[]; PayloadUUID: string }>(
+  profile: T, displayName: string
+): { stamped: T; installation: PolicyInstallation };
+export function policyInstallConfirmed(previous: unknown, current: unknown, fingerprint: string, installation: PolicyInstallation): boolean;
+interface PolicyPhone { udid: string; identifier: string; connection: string }
+export function waitForPolicyUsb(device: PolicyPhone, resolvePhone: () => Promise<PolicyPhone>, timeoutMs: number): Promise<boolean>;
 export function wirelessProfileTransport(fingerprint: string, list: (transport: string) => Promise<unknown>): Promise<string>;
 export function removalPasswordFromProfile(profile: unknown): string;
 export interface SafariExtensionUpdateContract {

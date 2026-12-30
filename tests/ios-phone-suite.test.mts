@@ -18,7 +18,9 @@ import {
   parseArguments,
   phoneInspectionLaunchArguments,
   policyFreshnessProblems,
+  freshSafariInstallation,
   policyInstallConfirmed,
+  waitForPolicyUsb,
   wirelessProfileTransport,
   preservedPolicyReceipt,
   receiptPhoneEdition,
@@ -67,19 +69,65 @@ assert.deepEqual(parseArguments(["update", "--device", "phone-1", "--no-policy",
   command: "update",
   options: { allowEditionDowngrade: false, app: "", bump: "patch", device: "phone-1", edition: "", force: false, json: false, pushNotifications: null, noPolicy: true, refreshPolicy: true, replaceLegacy: true, verifyServices: false, server: "http://127.0.0.1:8787" }
 });
-for (const command of ["update", "renew"]) {
+for (const command of ["update", "renew", "develop"]) {
   assert.equal(parseArguments([command]).options.refreshPolicy, true, "ordinary updates must reapply the Safari policy");
 }
 assert.equal(parseArguments(["update", "--refresh-policy"]).options.refreshPolicy, true);
 const policyHash = "a".repeat(64);
 const identifier = "tech.caseline.vigil.ios-lock";
 const original = { identifier, name: "Vigil • " + policyHash.slice(0, 12), removalDisallowed: true, creationDate: "2026-12-19T21:32:54Z" };
-const refreshed = { ...original, creationDate: "2026-12-21T02:20:23Z" };
-assert.equal(policyInstallConfirmed(original, original, policyHash), false, "old matching name cannot prove a refresh");
-assert.equal(policyInstallConfirmed(original, refreshed, policyHash), true);
-assert.equal(policyInstallConfirmed(original, { ...refreshed, removalDisallowed: false }, policyHash), false);
-assert.equal(policyInstallConfirmed(original, refreshed, "b".repeat(64)), false);
-assert.equal(policyInstallConfirmed(original, { ...refreshed, creationDate: undefined }, policyHash), false);
+const builtIn = {
+  PayloadType: "com.apple.webcontent-filter", FilterType: "BuiltIn", AutoFilterEnabled: true,
+  SafariHistoryRetentionEnabled: false, DenyListURLs: ["https://blocked.example/"], PermittedURLs: ["https://allowed.example/"]
+};
+const policy = {
+  PayloadIdentifier: identifier, PayloadUUID: "ABCD", PayloadRemovalDisallowed: true, PayloadDisplayName: "Vigil",
+  PayloadContent: [
+    { PayloadType: "com.apple.applicationaccess", allowSafariPrivateBrowsing: true, allowSafariHistoryClearing: true, blockedAppBundleIDs: ["blocked"] },
+    ...Array.from({ length: 8 }, (_, i) => ({ ...builtIn, PayloadIdentifier: identifier + ".filter-" + i, PayloadUUID: String(i) })),
+    { PayloadType: builtIn.PayloadType, FilterType: "Plugin", SafariHistoryRetentionEnabled: false, PluginBundleID: "filter" },
+    { PayloadType: "com.apple.profileRemovalPassword", RemovalPassword: "fixture" },
+    { PayloadType: "com.apple.dnsSettings.managed", DNSSettings: { DNSProtocol: "HTTPS" } }
+  ] as Record<string, unknown>[]
+};
+const untouched = structuredClone(policy);
+const { stamped, installation } = freshSafariInstallation(policy, original.name);
+const next = freshSafariInstallation(policy, original.name);
+assert.deepEqual(policy, untouched, "installation metadata must never mutate the canonical input to policy freshness or USB checks");
+assert.notEqual(stamped.PayloadDisplayName, next.stamped.PayloadDisplayName);
+const restored = structuredClone(stamped);
+restored.PayloadDisplayName = policy.PayloadDisplayName;
+for (const [i, child] of restored.PayloadContent.entries()) {
+  if (child.FilterType !== "BuiltIn") continue;
+  for (const key of ["PayloadIdentifier", "PayloadUUID"]) {
+    assert.notEqual(child[key], policy.PayloadContent[i][key]);
+    assert.notEqual(child[key], next.stamped.PayloadContent[i][key]);
+    child[key] = policy.PayloadContent[i][key];
+  }
+}
+assert.deepEqual(restored, policy, "all rules, restrictions, companion identities and the removal lock survive a refresh");
+const filters = stamped.PayloadContent.filter(child => child.FilterType === "BuiltIn");
+for (const key of ["PayloadIdentifier", "PayloadUUID"]) assert.equal(new Set(filters.map(child => child[key])).size, 8);
+const restricted = structuredClone(policy);
+restricted.PayloadContent[1].SafariHistoryRetentionEnabled = true;
+assert.throws(() => freshSafariInstallation(restricted, original.name), /Conflicting Safari/);
+restricted.PayloadContent[0].allowSafariHistoryClearing = restricted.PayloadContent[0].allowSafariPrivateBrowsing = false;
+for (const child of restricted.PayloadContent) if (child.FilterType) child.SafariHistoryRetentionEnabled = true;
+assert.deepEqual(freshSafariInstallation(restricted, original.name).stamped.PayloadContent, restricted.PayloadContent);
+const refreshed = { ...original, name: stamped.PayloadDisplayName, uuid: "abcd", payloadTypes: [...installation.payloadTypes].reverse(), creationDate: "2026-12-21T02:20:23Z" };
+assert.equal(policyInstallConfirmed(original, refreshed, policyHash, installation), true);
+assert.equal(policyInstallConfirmed(original, refreshed, policyHash, next.installation), false, "a different refresh of the same policy must fail");
+assert.equal(policyInstallConfirmed(original, refreshed, "b".repeat(64), installation), false);
+for (const mismatch of [{ creationDate: original.creationDate }, { removalDisallowed: false }, { creationDate: undefined },
+  { name: original.name }, { uuid: "other" }, { payloadTypes: refreshed.payloadTypes.slice(1) }, { payloadTypes: undefined }]) {
+  assert.equal(policyInstallConfirmed(original, { ...refreshed, ...mismatch }, policyHash, installation), false);
+}
+const wireless = { udid: "phone", identifier: "core-device", connection: "wireless" };
+const wired = { ...wireless, connection: "wired" };
+assert.equal(await waitForPolicyUsb(wireless, async () => wired, 0), true, "detect USB connected during the build");
+assert.equal(await waitForPolicyUsb(wireless, async () => wireless, 0), false);
+assert.equal(await waitForPolicyUsb(wireless, async () => ({ ...wired, udid: "other" }), 0), false);
+assert.equal(await waitForPolicyUsb(wireless, async () => { throw new Error("unreachable"); }, 0), false);
 const active = {
   Status: "Acknowledged",
   ProfileManifest: { [identifier]: { IsActive: true } },
@@ -469,7 +517,7 @@ assert.match(
 );
 assert.match(
   phoneSuiteSource,
-  /installConfigurationProfileWhenUnlocked\(device, preparedPolicy\.lockPath, toolEnvironment, wirelessTransport\)[\s\S]*?verifyInstalledPolicy\(device, toolEnvironment, installedLockProfile, policyFingerprint\)/u
+  /installConfigurationProfileWhenUnlocked\(device, preparedPolicy\.lockPath, toolEnvironment, wirelessTransport\)[\s\S]*?verifyInstalledPolicy\(device, toolEnvironment, installedLockProfile, preparedPolicy\)/u
 );
 assert.match(
   phoneSuiteSource,
@@ -500,14 +548,14 @@ assert.match(
   /const runningProfile = await downloadPolicy\(server, signal\)[\s\S]*?removalPasswordFromProfile/u,
   "fresh generation may reuse only the hidden removal password from the running profile"
 );
-assert.match(
-  phoneSuiteSource,
-  /async function stampProfile[\s\S]*?writeFile\(path, profile, \{ mode: 0o600 \}\)[\s\S]*?finally \{\s*await rm\(dir, \{ recursive: true, force: true \}\);/u,
-  "an unsigned stamped profile may contain the removal password and must remain owner-only and be deleted"
+assert.doesNotMatch(
+  phoneSuiteSource.slice(phoneSuiteSource.indexOf("export function freshSafariInstallation"), phoneSuiteSource.indexOf("async function signProfile")),
+  /writeFile|execFile/u,
+  "stamping must keep the unsigned profile and removal password in memory"
 );
 assert.match(
   phoneSuiteSource,
-  /async function signProfile[\s\S]*?await chmod\(temporaryOutput, 0o600\)[\s\S]*?await rename\(temporaryOutput, outputPath\)[\s\S]*?finally \{\s*await rm\(temporaryOutput, \{ force: true \}\);\s*await rm\(dir, \{ recursive: true, force: true \}\);/u,
+  /async function signProfile[\s\S]*?writeFile\(inputPath, profile, \{ mode: 0o600 \}\)[\s\S]*?await chmod\(temporaryOutput, 0o600\)[\s\S]*?await rename\(temporaryOutput, outputPath\)[\s\S]*?finally \{\s*await rm\(temporaryOutput, \{ force: true \}\);\s*await rm\(dir, \{ recursive: true, force: true \}\);/u,
   "profile signing must atomically publish an owner-only output and remove all temporary material"
 );
 assert.doesNotMatch(

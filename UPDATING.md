@@ -13,10 +13,20 @@ You do not need to ask an agent or open a chat.
 The command shows progress and elapsed time, keeps the complete output in
 `~/Library/Logs/Vigil/updates`, and exits unsuccessfully if verification fails.
 Every phone update reapplies the signed supervised settings for Private Browsing
-and Clear History. For a replacement it checks for a newer installation time,
-the expected policy fingerprint and the removal lock. These checks confirm
-profile installation. They cannot see Safari's tab menu or Clear History button.
-An already-current app can stay installed during this refresh.
+and Clear History. When both are allowed, Vigil gives each built-in web filter
+a fresh identifier and UUID inside the same locked profile. [iOS matches
+payloads by identifier](https://support.apple.com/guide/deployment/depd73c1b83c/web).
+The updater replaces all filters together, preserving the deny lists, app
+restrictions, DNS settings and removal lock. It never uninstalls the profile.
+The policy fingerprint covers the original rules before installation metadata
+is added. Each replacement must have a new installation time, the expected
+profile UUID, a unique name with the fingerprint, the removal lock and the
+expected counts of every payload type. These checks confirm installation.
+They cannot see Safari's tab menu or Clear History button.
+
+An already-current app can stay installed during this refresh. If a policy
+change requires USB, a foreground update waits up to two minutes for the
+same paired phone to connect by cable and continues automatically.
 
 Changed updates reuse Xcode's incremental build cache in
 `~/Library/Caches/Vigil/phone-builds`. The first build with an empty cache takes

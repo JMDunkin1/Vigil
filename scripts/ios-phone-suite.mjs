@@ -110,6 +110,7 @@ const PHONE_SOURCE_FILES = [
   "src/iosMdm.ts",
   "src/iosMdmModel.ts",
   "src/iosProfiles.ts",
+  "src/plist.ts",
   "src/iosUrlFilterPrefilter.ts",
   "src/iosUrlFilterServiceConfiguration.ts",
   "src/limits.ts",
@@ -266,7 +267,7 @@ export function parseArguments(args) {
     pushNotifications: null,
     allowEditionDowngrade: false,
     noPolicy: false,
-    refreshPolicy: command === "update" || command === "renew",
+    refreshPolicy: ["update", "renew", "develop"].includes(command),
     replaceLegacy: false,
     verifyServices: false,
     server: DEFAULT_SERVER
@@ -1072,6 +1073,9 @@ async function phoneStatus(selectedOptions, device, toolEnvironment, edition, pe
   if (receipt?.policyFingerprint && lockProfile && !profileName(lockProfile).includes(receipt.policyFingerprint.slice(0, 12))) {
     problems.push("The installed policy profile name does not match the last deployment receipt.");
   }
+  if (receipt?.policyInstallation && lockProfile && !matchesPolicyInstallation(lockProfile, receipt.policyInstallation)) {
+    problems.push("The locked profile does not match the installation name, UUID and payload inventory in the deployment receipt.");
+  }
   problems.push(...policyFreshnessProblems({
     installedProfileName: lockProfile ? profileName(lockProfile) : "",
     receiptFingerprint: receipt?.policyFingerprint,
@@ -1306,7 +1310,19 @@ async function updatePhoneTransaction(selectedOptions) {
       throw new Error("Updating the locked Vigil profile requires the paired iPhone and its existing supervisor keybag.");
     }
     if (needsUsb && device.connection !== "wired" && keybag) {
-      throw new Error("The companion apps can update wirelessly, but this release must also replace the non-removable supervised policy. Connect the paired iPhone over USB for that protected supervisor-keybag transaction, then rerun the same command.");
+      // The connection captured before the build may already have changed.
+      // Never switch to a different phone or send a changed policy over Wi-Fi.
+      const wait = !selectedOptions.verifiedSourceFingerprint && device.udid;
+      if (wait) {
+        const detail = "Connect this iPhone by USB and unlock it. Vigil will continue automatically for up to two minutes.";
+        phoneProgress("policy-usb", "Waiting for USB to replace the non-removable supervised policy", detail);
+        console.log(detail);
+      }
+      const connected = await waitForPolicyUsb(device, () => resolveDevice(device.udid, toolEnvironment), wait ? 120_000 : 0);
+      if (!connected) {
+        throw new Error("Connect the paired iPhone over USB for the protected supervisor-keybag transaction, then rerun the same command.");
+      }
+      device.connection = "wired";
     }
     if (refreshPolicy && device.connection === "wireless" && keybag) {
       wirelessTransport = await wirelessProfileTransport(fingerprint, async transport => {
@@ -1383,7 +1399,7 @@ async function updatePhoneTransaction(selectedOptions) {
     phoneProgress("policy-install", "Apply supervised Safari and device settings");
     console.log(`Installing policy ${policyFingerprint.slice(0, 12)}…`);
     await installConfigurationProfileWhenUnlocked(device, preparedPolicy.lockPath, toolEnvironment, wirelessTransport);
-    await verifyInstalledPolicy(device, toolEnvironment, installedLockProfile, policyFingerprint);
+    await verifyInstalledPolicy(device, toolEnvironment, installedLockProfile, preparedPolicy);
   }
   if (edition === "enhanced") {
     liveUrlFilterAudit = await verifyLiveIosUrlFilter(device.identifier, urlFilter.service, toolEnvironment);
@@ -1458,6 +1474,7 @@ async function updatePhoneTransaction(selectedOptions) {
     release,
     policyFingerprint,
     policyArtifactHash,
+    policyInstallation: policyAlreadyCurrent ? previousReceipt?.policyInstallation : preparedPolicy.installation,
     signingVariant: signingVariantForCapabilities(signingCapabilities, previousReceipt?.signingVariant || "unknown"),
     signingCapabilities,
     notificationPushEnvironment: pushNotifications,
@@ -1615,7 +1632,8 @@ async function auditFourPolicies(toolEnvironment, urlFilterService) {
         profileSnapshot: policyModule.profileById(state, level.id)
       };
     }
-    const profile = profilesModule.buildIosConfigurationProfile(state, now, { urlFilter: urlFilterService });
+    const canonical = profilesModule.buildIosConfigurationProfile(state, now, { urlFilter: urlFilterService });
+    const { stamped: profile } = await stampProfile(canonical, `Vigil iPhone Lock • Audit • ${level.title}`);
     const summary = profilesModule.iosProfileSummary(state, now);
     const path = join(auditDir, `${level.id}.mobileconfig`);
     await writeFile(path, profile, { mode: 0o600 });
@@ -1625,7 +1643,7 @@ async function auditFourPolicies(toolEnvironment, urlFilterService) {
     output.push({
       id: level.id,
       title: level.title,
-      sha256: sha256(profile),
+      sha256: sha256(canonical),
       apps: summary.profile.appBundleCount,
       deniedUrls: summary.profile.deniedUrlCount,
       allowedUrls: summary.profile.allowedUrlCount,
@@ -2197,6 +2215,19 @@ async function verifyLiveIosUrlFilter(deviceIdentifier, service, toolEnvironment
   throw new Error(`The installed iOS URL Filter did not reach an exact running fail-closed state: ${lastDetail}`);
 }
 
+export async function waitForPolicyUsb(device, resolvePhone, timeoutMs) {
+  if (!device.udid) return false;
+  const deadline = Date.now() + timeoutMs;
+  do {
+    const current = await resolvePhone().catch(() => null);
+    if (current?.udid === device.udid && current.identifier === device.identifier && current.connection === "wired") return true;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return false;
+    await new Promise(done => setTimeout(done, Math.min(2000, remaining)));
+  } while (Date.now() < deadline);
+  return false;
+}
+
 function mobileDeviceTool() {
   return process.env.PYMOBILEDEVICE3 || join(process.env.VIGIL_DATA_DIR || join(MAINTENANCE_ROOT, "data"),
     "ios-tools", "pymobiledevice3-venv", "bin", "pymobiledevice3");
@@ -2220,15 +2251,21 @@ export async function wirelessProfileTransport(fingerprint, list) {
   throw new Error("The wireless supervisor service is unavailable. Connect the paired iPhone over USB.");
 }
 
-export function policyInstallConfirmed(previous, current, fingerprint) {
+function matchesPolicyInstallation(current, installation) {
+  return Boolean(installation && profileName(current) === installation.name
+    && typeof current.uuid === "string" && current.uuid.toUpperCase() === installation.uuid
+    && Array.isArray(current.payloadTypes)
+    && isDeepStrictEqual([...current.payloadTypes].sort(), installation.payloadTypes));
+}
+
+export function policyInstallConfirmed(previous, current, fingerprint, installation) {
   if (!current || current.identifier !== PROFILE_IDENTIFIER || current.removalDisallowed !== true
-    || !/^[a-f0-9]{64}$/u.test(fingerprint) || !profileName(current).includes(fingerprint.slice(0, 12))) return false;
-  // The same display name can be present before and after a refresh. Require
-  // independent evidence of installation when CoreDevice reports timestamps.
+    || !/^[a-f0-9]{64}$/u.test(fingerprint) || !profileName(current).includes(fingerprint.slice(0, 12))
+    || !matchesPolicyInstallation(current, installation)) return false;
   return !previous || Date.parse(current.creationDate) > Date.parse(previous.creationDate);
 }
 
-async function verifyInstalledPolicy(device, toolEnvironment, previous, fingerprint) {
+async function verifyInstalledPolicy(device, toolEnvironment, previous, { policyFingerprint: fingerprint, installation }) {
   for (let attempt = 0; attempt < 6; attempt++) {
     if (attempt) await new Promise(done => setTimeout(done, 1000));
     const { profiles } = await configurationProfileStatus(device.identifier, toolEnvironment).catch(error => {
@@ -2236,12 +2273,12 @@ async function verifyInstalledPolicy(device, toolEnvironment, previous, fingerpr
       return { profiles: [] };
     });
     const current = profiles.find(profile => profile.identifier === PROFILE_IDENTIFIER);
-    if (policyInstallConfirmed(previous, current, fingerprint)) {
+    if (policyInstallConfirmed(previous, current, fingerprint, installation)) {
       console.log(`Verified locked policy ${fingerprint.slice(0, 12)} installed ${current.creationDate || "on the phone"}.`);
       return;
     }
   }
-  throw new Error("iOS did not confirm a new installation of the locked Vigil profile. The Safari settings refresh is unverified.");
+  throw new Error("iOS did not confirm the new locked Vigil profile and its complete payload inventory. The Safari settings refresh is unverified.");
 }
 
 async function installConfigurationProfileWhenUnlocked(device, profilePath, toolEnvironment, wirelessTransport, timeoutMilliseconds = 5 * 60 * 1000) {
@@ -2478,16 +2515,42 @@ async function hashAppBundle(root) {
   return digest.digest("hex");
 }
 
-async function stampProfile(profile, displayName) {
-  const dir = await mkdtemp(join(tmpdir(), "vigil-profile-stamp-"));
-  try {
-    const path = join(dir, "profile.mobileconfig");
-    await writeFile(path, profile, { mode: 0o600 });
-    await execFileAsync("/usr/bin/plutil", ["-replace", "PayloadDisplayName", "-string", displayName, path]);
-    return await readFile(path);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
+// iOS matches child payloads by PayloadIdentifier. Re-signing the same
+// children can leave an in-place update even when the profile date changes.
+// Replace the BuiltIn filters together in ONE locked profile installation.
+// Never remove a profile, toggle retention, or change the restrictions,
+// plug-in, DNS or removal-password identities.
+export function freshSafariInstallation(profile, displayName) {
+  const stamped = structuredClone(profile);
+  const restrictions = stamped.PayloadContent.find(item => item.PayloadType === "com.apple.applicationaccess");
+  const filters = stamped.PayloadContent.filter(item => item.PayloadType === "com.apple.webcontent-filter");
+  const generation = randomUUID().replaceAll("-", "").slice(0, 16);
+  if (restrictions?.allowSafariHistoryClearing === true && restrictions.allowSafariPrivateBrowsing === true) {
+    for (const filter of filters) {
+      if (filter.SafariHistoryRetentionEnabled !== false) throw new Error("Conflicting Safari history retention in the signed policy input.");
+      if (filter.FilterType !== "BuiltIn") continue;
+      filter.PayloadIdentifier += `.refresh-${generation}`;
+      filter.PayloadUUID = randomUUID().toUpperCase();
+    }
   }
+  stamped.PayloadDisplayName = `${displayName} • ${generation}`;
+  const installation = {
+    name: stamped.PayloadDisplayName,
+    uuid: stamped.PayloadUUID.toUpperCase(),
+    payloadTypes: stamped.PayloadContent.map(item => item.PayloadType).sort()
+  };
+  return { stamped, installation };
+}
+
+async function stampProfile(profile, displayName) {
+  const { parsePlist, toPlist } = await importFresh(join(ROOT, "dist", "runtime", "src", "plist.js"));
+  const canonical = profile.toString();
+  const parsed = parsePlist(canonical);
+  // The SHA-256 used for USB preflight and policy freshness covers the
+  // unmodified generator output. Refuse a lossy plist round trip.
+  if (toPlist(parsed) !== canonical) throw new Error("Cannot stamp the supervised profile without changing policy data.");
+  const { stamped, installation } = freshSafariInstallation(parsed, displayName);
+  return { stamped: Buffer.from(toPlist(stamped)), installation };
 }
 
 async function signProfile(profile, outputPath) {
@@ -2741,14 +2804,14 @@ export async function activateLinkedInReplacement(server, verifyLaunch) {
 
 async function prepareCurrentPolicy(release, profile, toolEnvironment, edition) {
   const policyFingerprint = sha256(profile);
-  const stamped = await stampProfile(profile, `Vigil iPhone Lock • ${editionLabel(edition)} • ${release.version} (${release.build}) • ${policyFingerprint.slice(0, 12)}`);
+  const { stamped, installation } = await stampProfile(profile, `Vigil iPhone Lock • ${editionLabel(edition)} • ${release.version} (${release.build}) • ${policyFingerprint.slice(0, 12)}`);
   const policyArtifactHash = sha256(stamped);
   const profileDir = join(ROOT, "data", "ios-phone-profiles");
   await mkdir(profileDir, { recursive: true });
   const lockPath = join(profileDir, "vigil-iphone-lock.mobileconfig");
   await signProfile(stamped, lockPath);
   await run("xcrun", ["devicectl", "device", "profile", "validate", "--type", "configuration", lockPath], { env: toolEnvironment });
-  return { lockPath, policyFingerprint, policyArtifactHash };
+  return { lockPath, policyFingerprint, policyArtifactHash, installation };
 }
 
 async function buildCurrentPolicyFromLiveState(server, signal, suppliedServerState = null, urlFilterService = null, replaceLinkedIn = false) {
