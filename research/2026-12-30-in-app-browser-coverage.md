@@ -7,6 +7,12 @@ Reddit deny would also block the approved click.
 
 ## Evidence
 
+- **Hardware result after deployment.** The user reported unrestricted Reddit
+  browsing inside ChatGPT with site content blocking off. The last verified
+  deployment, Vigil Personal 0.3.324 (327), included `com.apple.SafariViewService`
+  in its signed app restrictions. The phone was unreachable for a fresh read.
+  The result rules out relying on that restriction in ChatGPT. It does not
+  identify the browser implementation or establish coverage in Kalshi.
 - The user reported that ChatGPT's in-app browser initially hid Reddit but
   exposed the page when site content blocking was off. Kalshi remains unverified.
 - The signed profile matched the deployment receipt. Its seven built-in filters
@@ -28,9 +34,19 @@ Reddit deny would also block the approved click.
   It checks syntax without establishing whether iOS enforces the entry.
   The test copies were discarded. No phone policy was changed.
 
+## Decision after the hardware test
+
+The service identifier in the signed restrictions matched the iOS runtime
+exactly. The profile contained a single app restrictions payload with the
+service in its deny list. The deployment receipt matched the signed content.
+The service entry did not provide the required protection in ChatGPT.
+Vigil now also restricts the native apps directly using `com.openai.chat` and
+`com.kalshi.mobile`. The latter is a precaution requested by the user.
+This leaves the Safari browser and Reddit review guard unchanged.
+
 ## Options and limits
 
-1. **Restrict the Safari sheet service.** This is an unproven hardware experiment.
+1. **Restrict the Safari sheet service.** This failed to protect the ChatGPT path.
    [Apple warns that restricting system apps can affect other functions](https://github.com/apple/device-management/blob/release/mdm/profiles/com.apple.applicationaccess.yaml).
    The effect could extend to unrelated links and sign-in flows. Apps with their
    own web views would still need independent testing.
@@ -46,12 +62,11 @@ Reddit deny would also block the approved click.
    applies to plug-ins for managed apps. The built-in filter cannot use it to
    distinguish an approved Safari click.
 
-## Hardware experiment
+## Criteria for future hardware tests
 
-First use a separate supervised test phone if available. Test a restriction
-on the service only, retaining all existing protections and the verified app
-and policy update process. Do not promote the change based on a profile receipt.
-Use benign links and leave content blockers enabled.
+Retain all existing protections and the verified app and policy update process.
+Use benign links and leave content blockers enabled. A profile receipt alone
+cannot establish enforcement in an in-app browser.
 
 - Confirm the same ChatGPT and Kalshi links cannot display unguarded content.
   If either app falls back to another uncontrolled view, the test fails.

@@ -9,12 +9,15 @@ const companion = "tech.caseline.vigil.instagram";
 const chatgpt = "com.openai.chat";
 const kalshi = "com.kalshi.mobile";
 const sheet = "com.apple.SafariViewService";
-assert.ok(IOS_UNGUARDED_BROWSER_BUNDLE_IDS.includes(sheet), "target the in-app Safari service independently of Safari");
+const embeddedBrowsers = [sheet, chatgpt, kalshi];
 const unavailableApps = [...IOS_UNGUARDED_BROWSER_BUNDLE_IDS, "com.valvesoftware.Steam"];
 const customBlock = "example.previously.blocked";
-assert.ok(!defaultState().deviceControls.ios.blockedAppBundleIds.includes(chatgpt));
-assert.ok(normalizeIosSettings({ blockedAppBundleIds: [chatgpt] }).blockedAppBundleIds.includes(chatgpt),
-  "an explicit ChatGPT block must still be respected");
+const saved = normalizeIosSettings({ blockedAppBundleIds: [customBlock, sheet], allowedAppBundleIds: [safari, chatgpt, kalshi] });
+for (const id of embeddedBrowsers) {
+  assert.ok(defaultState().deviceControls.ios.blockedAppBundleIds.includes(id), `default restriction missing for ${id}`);
+  assert.ok(saved.blockedAppBundleIds.includes(id), `saved sheet-only restrictions must gain ${id}`);
+  assert.ok(!saved.allowedAppBundleIds.includes(id), `a saved exception must not restore ${id}`);
+}
 // Pin the reported hole and the current identities that the previous inventory
 // missed. Blocking startpage.com cannot prevent direct Reddit navigation here.
 for (const id of ["com.startpage.app", "com.ecosia.ecosiaapp", "com.qwant.mobile",
@@ -44,7 +47,7 @@ for (const focused of [false, true]) for (const mode of ["denylist", "allowlist"
     enabled: true,
     mode,
     blockedAppBundleIds: [customBlock],
-    allowedAppBundleIds: [safari, companion, chatgpt, kalshi, ...unavailableApps]
+    allowedAppBundleIds: [safari, companion, ...unavailableApps]
   };
   state.profiles[0]!.mode = mode === "allowlist" ? "allowlist" : "blocklist";
   if (focused) state.activeSessions.phone = {
@@ -66,8 +69,10 @@ for (const focused of [false, true]) for (const mode of ["denylist", "allowlist"
   }
   assert.equal(appList.includes(safari), effectiveAllowlist, "guarded Safari must remain available");
   assert.equal(appList.includes(companion), effectiveAllowlist, "guarded Vigil companion must remain available");
-  assert.equal(appList.includes(chatgpt), effectiveAllowlist, "ChatGPT must be available by default and when explicitly allowed in focus");
-  assert.equal(appList.includes(kalshi), effectiveAllowlist, "the Safari sheet experiment must not restrict Kalshi itself");
+  for (const id of embeddedBrowsers) {
+    assert.equal(appList.filter(value => value.toLowerCase() === id.toLowerCase()).length, effectiveAllowlist ? 0 : 1,
+      `the exported profile must restrict ${id} independently`);
+  }
   assert.ok(payloads.some(value => value.PayloadType === "com.apple.webcontent-filter" && value.FilterType === "BuiltIn" && value.AutoFilterEnabled === true), "blocking browsers must preserve supervised web filtering");
 }
 

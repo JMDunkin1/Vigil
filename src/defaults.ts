@@ -453,9 +453,12 @@ export const BRICK_ALLOWED_SITES = [
 ];
 
 export const IOS_UNGUARDED_BROWSER_BUNDLE_IDS = [
-  // Experimental restriction for Safari sheets in third-party apps. iOS may
-  // ignore a hidden service here. Keep standalone Safari and its guards intact.
+  // A Safari sheet could still expose unrestricted Reddit in ChatGPT with
+  // the service listed here. Restrict both native apps independently while
+  // retaining the service restriction and the separate Safari review guard.
   "com.apple.SafariViewService",
+  "com.openai.chat",
+  "com.kalshi.mobile",
   "com.google.chrome.ios",
   "org.mozilla.ios.Firefox",
   "org.mozilla.ios.Focus",

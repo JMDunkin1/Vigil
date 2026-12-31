@@ -75,9 +75,13 @@ Controls**. The first extension also hides Reddit by default in browsers that
 load Safari content blockers, including Safari View Controller. The second
 reveals the selected post in Safari after checking the external search click.
 The display rule alone does not prevent data downloads or audio playback.
-An in-app browser may let the user turn off content blocking for the site.
-ChatGPT on iPhone exposed a post this way. An enabled extension, a gray
-page, or a successful update does not establish in-app enforcement.
+
+**ChatGPT on iPhone failed the in-app browser test.** The user could browse
+Reddit freely with site content blocking off, even after the supervised policy
+targeted SafariViewService. An enabled extension, a gray page, or a successful
+update does not establish in-app enforcement. The supervised policy now
+restricts the native ChatGPT and Kalshi apps directly. The Kalshi restriction
+is precautionary. Safari keeps its existing one-post Reddit review flow.
 
 The supervised web filter independently denies known Reddit search, discovery,
 and mature-content routes across supported web views. This also limits those
@@ -85,10 +89,8 @@ routes in Vigil Social. An app that supplies its own web view may show individua
 posts without Vigil's reader. The profile cannot inspect posts, distinguish
 the referring app, or catch every change within an already loaded page.
 
-After updating, check a benign Reddit link from a Kalshi market without
-placing a trade. If a post appears or the in-app view offers a switch that
-can remove the only protection, record the app, iOS version and page type
-as an uncovered browser. Leave the protections enabled. In Safari,
+After updating, confirm the native ChatGPT and Kalshi apps are unavailable.
+Leave the protections enabled. In Safari,
 confirm an ordinary post opens from a supported search result and navigating
 to another post stays restricted. A signed policy audit alone cannot verify
 which browser an app uses. See the [in-app browser investigation](research/2026-12-30-in-app-browser-coverage.md).
