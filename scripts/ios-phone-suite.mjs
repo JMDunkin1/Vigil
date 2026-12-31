@@ -1390,16 +1390,30 @@ async function updatePhoneTransaction(selectedOptions) {
     preparedPolicy = await prepareCurrentPolicy(release, livePolicy, toolEnvironment, edition);
   }
 
-  const { policyFingerprint, policyArtifactHash } = preparedPolicy;
+  const { policyFingerprint } = preparedPolicy;
   const policyAlreadyCurrent = !refreshPolicy && policyIsInstalled(policyFingerprint);
   let liveUrlFilterAudit = null;
+  let safariReady;
   if (policyAlreadyCurrent) {
     console.log(`Policy ${policyFingerprint.slice(0, 12)} is already installed; leaving it in place.`);
   } else {
     phoneProgress("policy-install", "Apply supervised Safari and device settings");
     console.log(`Installing policy ${policyFingerprint.slice(0, 12)}…`);
-    await installConfigurationProfileWhenUnlocked(device, preparedPolicy.lockPath, toolEnvironment, wirelessTransport);
-    await verifyInstalledPolicy(device, toolEnvironment, installedLockProfile, preparedPolicy);
+    const refresh = await applySafariPolicy({
+      device, edition, previousReceipt, appChanged: build.apps.length > 0, wirelessTransport,
+      previous: installedLockProfile, prepared: preparedPolicy,
+      reloadExtensions: () => verifyPhoneSafariExtensions(device.identifier, release.apps.instagram.build, toolEnvironment),
+      readPolicy: () => buildCurrentPolicyFromLiveState(selectedOptions.server, AbortSignal.timeout(5000), null, urlFilterService),
+      prepare: current => prepareCurrentPolicy(release, current, toolEnvironment, edition),
+      readInstalled: async () => {
+        const latest = await configurationProfileStatus(device.identifier, toolEnvironment);
+        return latest.available && latest.profiles.find(profile => profile.identifier === PROFILE_IDENTIFIER);
+      },
+      install: policy => installConfigurationProfileWhenUnlocked(device, policy.lockPath, toolEnvironment, wirelessTransport),
+      verify: (previous, policy) => verifyInstalledPolicy(device, toolEnvironment, previous, policy)
+    });
+    preparedPolicy = refresh.prepared;
+    safariReady = refresh.safariReady;
   }
   if (edition === "enhanced") {
     liveUrlFilterAudit = await verifyLiveIosUrlFilter(device.identifier, urlFilter.service, toolEnvironment);
@@ -1473,7 +1487,7 @@ async function updatePhoneTransaction(selectedOptions) {
     device: { identifier: device.identifier, udid: device.udid, name: device.name, model: device.model, osVersion: device.osVersion },
     release,
     policyFingerprint,
-    policyArtifactHash,
+    policyArtifactHash: preparedPolicy.policyArtifactHash,
     policyInstallation: policyAlreadyCurrent ? previousReceipt?.policyInstallation : preparedPolicy.installation,
     signingVariant: signingVariantForCapabilities(signingCapabilities, previousReceipt?.signingVariant || "unknown"),
     signingCapabilities,
@@ -1508,10 +1522,58 @@ async function updatePhoneTransaction(selectedOptions) {
       await prunePhoneRenewalSources(ROOT, deviceReceiptId, release.sourceFingerprint);
     }
   }
-  const safariReady = await verifyPhoneSafariExtensions(device.identifier, release.apps.instagram.build, toolEnvironment);
+  safariReady ??= await verifyPhoneSafariExtensions(device.identifier, release.apps.instagram.build, toolEnvironment);
   phoneProgress("complete", safariReady
     ? `Updated — Vigil ${release.apps.instagram.version} (${release.apps.instagram.build})`
     : "App and policy updated — Safari needs attention");
+}
+
+// Reproduce a follow-up update of the same locked policy after Safari
+// registers the extensions. Never retry an ambiguous install or change
+// transports. Both writes, when needed, carry every restriction.
+export async function applySafariPolicy({
+  device, edition, previousReceipt, appChanged, wirelessTransport, previous, prepared,
+  reloadExtensions, readPolicy, prepare, readInstalled, install, verify
+}) {
+  const { policyFingerprint } = prepared;
+  const samePolicy = previousReceipt?.policyFingerprint === policyFingerprint;
+  const personal = edition === "personal" && previousReceipt?.edition === "personal"
+    && previousReceipt.socialContainer === true && Boolean(device.udid) && previousReceipt.device?.udid === device.udid;
+  if (device.connection === "wireless" && (!samePolicy || !wirelessTransport)) {
+    throw new Error("A wireless refresh requires the verified transport and unchanged supervised policy.");
+  }
+  const refresh = personal && prepared.allowsHistory && previous?.removalDisallowed === true;
+  const inPlace = refresh && samePolicy && !appChanged && previousReceipt.policyInstallation?.stableFilters === true
+    && matchesPolicyInstallation(previous, previousReceipt.policyInstallation);
+  if (!inPlace) {
+    await install(prepared);
+    previous = await verify(previous, prepared);
+    if (!refresh) return { prepared };
+  }
+
+  // This also reloads the Safari content blocker. Make the supervised
+  // settings the last operation, even for an already-current app.
+  // CoreDevice rounds installation times to the second. Keep the next
+  // write distinguishable even with a fast, already-running extension.
+  const earliestWrite = inPlace ? 0 : Date.now() + 1000;
+  const safariReady = await reloadExtensions();
+  phoneProgress("safari-policy", "Reapply the verified Safari settings in place");
+  const current = await readPolicy();
+  if (sha256(current) !== policyFingerprint) throw new Error("The policy changed during Safari registration. Rerun the phone update.");
+  const expected = inPlace ? previousReceipt.policyInstallation : prepared.installation;
+  if (!inPlace) prepared = await prepare(current);
+  const remaining = earliestWrite - Date.now();
+  if (remaining > 0) await new Promise(done => setTimeout(done, remaining));
+  const active = await readInstalled();
+  if (!policyInstallConfirmed(null, active, policyFingerprint, expected) || active.creationDate !== previous.creationDate) {
+    throw new Error("The installed profile changed during Safari registration. Refusing to overwrite it.");
+  }
+  if (prepared.policyFingerprint !== policyFingerprint || prepared.installation.name === expected.name) {
+    throw new Error("The Safari refresh must keep the same policy and carry a new installation marker.");
+  }
+  await install(prepared);
+  await verify(active, prepared);
+  return { prepared, safariReady };
 }
 
 async function verifyPhoneSafariExtensions(deviceIdentifier, build, toolEnvironment) {
@@ -2275,7 +2337,7 @@ async function verifyInstalledPolicy(device, toolEnvironment, previous, { policy
     const current = profiles.find(profile => profile.identifier === PROFILE_IDENTIFIER);
     if (policyInstallConfirmed(previous, current, fingerprint, installation)) {
       console.log(`Verified locked policy ${fingerprint.slice(0, 12)} installed ${current.creationDate || "on the phone"}.`);
-      return;
+      return current;
     }
   }
   throw new Error("iOS did not confirm the new locked Vigil profile and its complete payload inventory. The Safari settings refresh is unverified.");
@@ -2515,31 +2577,26 @@ async function hashAppBundle(root) {
   return digest.digest("hex");
 }
 
-// iOS matches child payloads by PayloadIdentifier. Re-signing the same
-// children can leave an in-place update even when the profile date changes.
-// Replace the BuiltIn filters together in ONE locked profile installation.
-// Never remove a profile, toggle retention, or change the restrictions,
-// plug-in, DNS or removal-password identities.
+// Keep the child identifiers and UUIDs stable, including the filters.
+// The installation marker belongs only on the parent display name.
 export function freshSafariInstallation(profile, displayName) {
   const stamped = structuredClone(profile);
   const restrictions = stamped.PayloadContent.find(item => item.PayloadType === "com.apple.applicationaccess");
   const filters = stamped.PayloadContent.filter(item => item.PayloadType === "com.apple.webcontent-filter");
   const generation = randomUUID().replaceAll("-", "").slice(0, 16);
-  if (restrictions?.allowSafariHistoryClearing === true && restrictions.allowSafariPrivateBrowsing === true) {
-    for (const filter of filters) {
-      if (filter.SafariHistoryRetentionEnabled !== false) throw new Error("Conflicting Safari history retention in the signed policy input.");
-      if (filter.FilterType !== "BuiltIn") continue;
-      filter.PayloadIdentifier += `.refresh-${generation}`;
-      filter.PayloadUUID = randomUUID().toUpperCase();
-    }
+  const allowed = restrictions?.allowSafariHistoryClearing === true && restrictions.allowSafariPrivateBrowsing === true;
+  if (allowed && filters.some(filter => filter.SafariHistoryRetentionEnabled !== false)) {
+    throw new Error("Conflicting Safari history retention in the signed policy input.");
   }
   stamped.PayloadDisplayName = `${displayName} • ${generation}`;
   const installation = {
     name: stamped.PayloadDisplayName,
+    stableFilters: true,
     uuid: stamped.PayloadUUID.toUpperCase(),
     payloadTypes: stamped.PayloadContent.map(item => item.PayloadType).sort()
   };
-  return { stamped, installation };
+  const allowsHistory = allowed && filters.some(filter => filter.FilterType === "BuiltIn");
+  return { stamped, installation, allowsHistory };
 }
 
 async function stampProfile(profile, displayName) {
@@ -2549,8 +2606,8 @@ async function stampProfile(profile, displayName) {
   // The SHA-256 used for USB preflight and policy freshness covers the
   // unmodified generator output. Refuse a lossy plist round trip.
   if (toPlist(parsed) !== canonical) throw new Error("Cannot stamp the supervised profile without changing policy data.");
-  const { stamped, installation } = freshSafariInstallation(parsed, displayName);
-  return { stamped: Buffer.from(toPlist(stamped)), installation };
+  const { stamped, ...metadata } = freshSafariInstallation(parsed, displayName);
+  return { stamped: Buffer.from(toPlist(stamped)), ...metadata };
 }
 
 async function signProfile(profile, outputPath) {
@@ -2804,14 +2861,14 @@ export async function activateLinkedInReplacement(server, verifyLaunch) {
 
 async function prepareCurrentPolicy(release, profile, toolEnvironment, edition) {
   const policyFingerprint = sha256(profile);
-  const { stamped, installation } = await stampProfile(profile, `Vigil iPhone Lock • ${editionLabel(edition)} • ${release.version} (${release.build}) • ${policyFingerprint.slice(0, 12)}`);
+  const { stamped, installation, allowsHistory } = await stampProfile(profile, `Vigil iPhone Lock • ${editionLabel(edition)} • ${release.version} (${release.build}) • ${policyFingerprint.slice(0, 12)}`);
   const policyArtifactHash = sha256(stamped);
   const profileDir = join(ROOT, "data", "ios-phone-profiles");
   await mkdir(profileDir, { recursive: true });
   const lockPath = join(profileDir, "vigil-iphone-lock.mobileconfig");
   await signProfile(stamped, lockPath);
   await run("xcrun", ["devicectl", "device", "profile", "validate", "--type", "configuration", lockPath], { env: toolEnvironment });
-  return { lockPath, policyFingerprint, policyArtifactHash, installation };
+  return { lockPath, policyFingerprint, policyArtifactHash, installation, allowsHistory };
 }
 
 async function buildCurrentPolicyFromLiveState(server, signal, suppliedServerState = null, urlFilterService = null, replaceLinkedIn = false) {

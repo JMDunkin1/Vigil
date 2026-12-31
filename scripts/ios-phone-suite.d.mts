@@ -37,10 +37,17 @@ export function policyFreshnessProblems(options?: {
 }): string[];
 export function preservedPolicyReceipt(receipt: unknown): { policyFingerprint: string; policyArtifactHash: string };
 export function receiptPhoneEdition(receipt: unknown): "personal" | "enhanced";
-interface PolicyInstallation { name: string; uuid: string; payloadTypes: string[] }
+interface PolicyInstallation { stableFilters: boolean; name: string; uuid: string; payloadTypes: string[] }
 export function freshSafariInstallation<T extends { PayloadContent: Record<string, unknown>[]; PayloadUUID: string }>(
   profile: T, displayName: string
-): { stamped: T; installation: PolicyInstallation };
+): { stamped: T; installation: PolicyInstallation; allowsHistory: boolean };
+interface PreparedPolicy { installation: PolicyInstallation; policyFingerprint: string; allowsHistory: boolean }
+export function applySafariPolicy<T extends PreparedPolicy>(options: {
+  device: PolicyPhone; edition: string; previousReceipt: unknown; appChanged: boolean; wirelessTransport?: string;
+  previous: unknown; prepared: T; reloadExtensions: () => Promise<boolean>; readPolicy: () => Promise<Buffer>;
+  prepare: (current: Buffer) => Promise<T>; readInstalled: () => Promise<unknown>;
+  install: (policy: T) => Promise<void>; verify: (previous: unknown, policy: T) => Promise<unknown>;
+}): Promise<{ prepared: T; safariReady?: boolean }>;
 export function policyInstallConfirmed(previous: unknown, current: unknown, fingerprint: string, installation: PolicyInstallation): boolean;
 interface PolicyPhone { udid: string; identifier: string; connection: string }
 export function waitForPolicyUsb(device: PolicyPhone, resolvePhone: () => Promise<PolicyPhone>, timeoutMs: number): Promise<boolean>;

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -19,6 +20,7 @@ import {
   phoneInspectionLaunchArguments,
   policyFreshnessProblems,
   freshSafariInstallation,
+  applySafariPolicy,
   policyInstallConfirmed,
   waitForPolicyUsb,
   wirelessProfileTransport,
@@ -73,7 +75,8 @@ for (const command of ["update", "renew", "develop"]) {
   assert.equal(parseArguments([command]).options.refreshPolicy, true, "ordinary updates must reapply the Safari policy");
 }
 assert.equal(parseArguments(["update", "--refresh-policy"]).options.refreshPolicy, true);
-const policyHash = "a".repeat(64);
+const policyBytes = Buffer.from("complete locked policy");
+const policyHash = createHash("sha256").update(policyBytes).digest("hex");
 const identifier = "tech.caseline.vigil.ios-lock";
 const original = { identifier, name: "Vigil • " + policyHash.slice(0, 12), removalDisallowed: true, creationDate: "2026-12-19T21:32:54Z" };
 const builtIn = {
@@ -95,25 +98,16 @@ const { stamped, installation } = freshSafariInstallation(policy, original.name)
 const next = freshSafariInstallation(policy, original.name);
 assert.deepEqual(policy, untouched, "installation metadata must never mutate the canonical input to policy freshness or USB checks");
 assert.notEqual(stamped.PayloadDisplayName, next.stamped.PayloadDisplayName);
-const restored = structuredClone(stamped);
-restored.PayloadDisplayName = policy.PayloadDisplayName;
-for (const [i, child] of restored.PayloadContent.entries()) {
-  if (child.FilterType !== "BuiltIn") continue;
-  for (const key of ["PayloadIdentifier", "PayloadUUID"]) {
-    assert.notEqual(child[key], policy.PayloadContent[i][key]);
-    assert.notEqual(child[key], next.stamped.PayloadContent[i][key]);
-    child[key] = policy.PayloadContent[i][key];
-  }
-}
-assert.deepEqual(restored, policy, "all rules, restrictions, companion identities and the removal lock survive a refresh");
-const filters = stamped.PayloadContent.filter(child => child.FilterType === "BuiltIn");
-for (const key of ["PayloadIdentifier", "PayloadUUID"]) assert.equal(new Set(filters.map(child => child[key])).size, 8);
+assert.deepEqual({ ...stamped, PayloadDisplayName: policy.PayloadDisplayName }, policy);
+assert.deepEqual(next.stamped.PayloadContent, policy.PayloadContent, "a second install must update each filter in place");
+assert.equal(next.allowsHistory, true);
 const restricted = structuredClone(policy);
 restricted.PayloadContent[1].SafariHistoryRetentionEnabled = true;
 assert.throws(() => freshSafariInstallation(restricted, original.name), /Conflicting Safari/);
 restricted.PayloadContent[0].allowSafariHistoryClearing = restricted.PayloadContent[0].allowSafariPrivateBrowsing = false;
 for (const child of restricted.PayloadContent) if (child.FilterType) child.SafariHistoryRetentionEnabled = true;
 assert.deepEqual(freshSafariInstallation(restricted, original.name).stamped.PayloadContent, restricted.PayloadContent);
+assert.equal(freshSafariInstallation(restricted, original.name).allowsHistory, false);
 const refreshed = { ...original, name: stamped.PayloadDisplayName, uuid: "abcd", payloadTypes: [...installation.payloadTypes].reverse(), creationDate: "2026-12-21T02:20:23Z" };
 assert.equal(policyInstallConfirmed(original, refreshed, policyHash, installation), true);
 assert.equal(policyInstallConfirmed(original, refreshed, policyHash, next.installation), false, "a different refresh of the same policy must fail");
@@ -124,6 +118,59 @@ for (const mismatch of [{ creationDate: original.creationDate }, { removalDisall
 }
 const wireless = { udid: "phone", identifier: "core-device", connection: "wireless" };
 const wired = { ...wireless, connection: "wired" };
+// Model CoreDevice readback, including separate installation dates for
+// the two writes. A name change alone cannot verify the second one.
+const first = { policyFingerprint: policyHash, installation, allowsHistory: true };
+const final = { ...first, installation: next.installation };
+const events: string[] = [];
+const receipt = { device: wired, edition: "personal", socialContainer: true, policyFingerprint: policyHash, policyInstallation: installation };
+const scenario = {
+  device: wireless, wirelessTransport: "--native", edition: "personal", appChanged: true,
+  previous: original, previousReceipt: receipt, prepared: first,
+  reloadExtensions: async () => { events.push("reload"); return true; },
+  readPolicy: async () => { events.push("live"); return policyBytes; },
+  prepare: async (bytes: Buffer) => { assert.deepEqual(bytes, policyBytes); events.push("sign"); return final; },
+  readInstalled: async () => { events.push("read"); return refreshed; },
+  install: async (policy: typeof first) => { events.push(policy.installation.name === installation.name ? "install" : "refresh"); },
+  verify: async (before: unknown, policy: typeof first) => {
+    const after = policy.installation.name === installation.name ? refreshed : { ...refreshed, name: next.installation.name, creationDate: "2026-12-21T02:20:29Z" };
+    assert.equal(policyInstallConfirmed(before, after, policyHash, policy.installation), true);
+    events.push("verify");
+    return after;
+  }
+};
+for (const changes of [{}, { device: wired, previousReceipt: { ...receipt, policyFingerprint: "old" } },
+  { appChanged: false, previousReceipt: { ...receipt, policyInstallation: {} } }]) {
+  events.length = 0;
+  assert.deepEqual(await applySafariPolicy({ ...scenario, ...changes }), { prepared: final, safariReady: true });
+  assert.deepEqual(events, ["install", "verify", "reload", "live", "sign", "read", "refresh", "verify"]);
+}
+events.length = 0;
+assert.deepEqual(await applySafariPolicy({ ...scenario, appChanged: false, previous: refreshed, prepared: final }),
+  { prepared: final, safariReady: true });
+assert.deepEqual(events, ["reload", "live", "read", "refresh", "verify"]);
+for (const changes of [{ edition: "enhanced" }, { prepared: { ...first, allowsHistory: false } },
+  { device: wired, previousReceipt: null }, { previousReceipt: { ...receipt, socialContainer: false } }]) {
+  events.length = 0;
+  await applySafariPolicy({ ...scenario, ...changes });
+  assert.deepEqual(events, ["install", "verify"]);
+}
+for (const changes of [{ wirelessTransport: undefined }, { previousReceipt: { ...receipt, policyFingerprint: "changed" } }]) {
+  events.length = 0;
+  await assert.rejects(applySafariPolicy({ ...scenario, ...changes }), /wireless refresh/);
+  assert.deepEqual(events, []);
+}
+for (const changes of [{ readPolicy: async () => Buffer.from("changed") }, { readInstalled: async () => original },
+  { readInstalled: async () => ({ ...refreshed, removalDisallowed: false }) }, { prepare: async () => first },
+  { verify: async () => { throw new Error("unverified"); } }]) {
+  events.length = 0;
+  await assert.rejects(applySafariPolicy({ ...scenario, ...changes }), /changed during|new installation marker|unverified/);
+  assert.equal(events.includes("refresh"), false, "never overwrite a changed or unverified policy");
+}
+await assert.rejects(applySafariPolicy({ ...scenario, verify: async (before, policy) => {
+  if (policy === final) throw new Error("final installation unverified");
+  return scenario.verify(before, policy);
+} }), /final installation unverified/);
 assert.equal(await waitForPolicyUsb(wireless, async () => wired, 0), true, "detect USB connected during the build");
 assert.equal(await waitForPolicyUsb(wireless, async () => wireless, 0), false);
 assert.equal(await waitForPolicyUsb(wireless, async () => ({ ...wired, udid: "other" }), 0), false);
@@ -517,7 +564,7 @@ assert.match(
 );
 assert.match(
   phoneSuiteSource,
-  /installConfigurationProfileWhenUnlocked\(device, preparedPolicy\.lockPath, toolEnvironment, wirelessTransport\)[\s\S]*?verifyInstalledPolicy\(device, toolEnvironment, installedLockProfile, preparedPolicy\)/u
+  /installConfigurationProfileWhenUnlocked\(device, policy\.lockPath, toolEnvironment, wirelessTransport\)[\s\S]*?verifyInstalledPolicy\(device, toolEnvironment, previous, policy\)/u
 );
 assert.match(
   phoneSuiteSource,
