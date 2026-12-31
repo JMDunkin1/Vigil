@@ -20,7 +20,7 @@ const server = createServer((req, res) => {
   if (req.url === "/go") {
     res.writeHead(302, { Location: "/redirect-target" });
     res.end();
-  } else if (req.url === "/") {
+  } else if (req.url === "/" || req.url === "/ordinary-page") {
     res.writeHead(200, { "Content-Type": "text/html" });
     res.end('<!doctype html><script src="/known-ad.js"></script><script src="/normal.js"></script>' +
       '<script>document.title=[!!window.bad,!!window.good].join(",")</script>');
@@ -40,8 +40,8 @@ try {
   await writeFile(join(fixture, "manifest.json"), JSON.stringify(manifest));
   const rules = JSON.parse(await read("ad-rules.json"));
   const sample = await compileAds([{ name: "fixture", text:
-    "||ads.example.org/known-ad.js$script\n||ads.example.org/redirect-target$document" }], new Set(), new Map());
-  assert.equal(sample.rules.length, 2);
+    "||ads.example.org/known-ad.js$script\n||ads.example.org/redirect-target$document\n||ads.example.org/ordinary-page" }], new Set(), new Map());
+  assert.equal(sample.rules.length, 3);
   for (const rule of sample.rules) {
     rule.id += 200000;
     rule.condition.urlFilter = rule.condition.urlFilter.replace("||ads.example.org/", "||127.0.0.1^*/");
@@ -54,11 +54,13 @@ try {
   await new Promise((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
   const { stdout } = await exec(binary, [fixture, String(server.address().port)], { timeout: 60000 });
   assert.match(stdout, /scripts false,true/u);
-  assert.match(stdout, /controls none,block,true,true/u);
+  assert.match(stdout, /controls none,block,true,true,true/u);
+  assert.match(stdout, /handoffs POST,GET/u);
+  assert.ok(requests.includes("/ordinary-page"), "a general subresource filter must never block the main document");
   assert.match(stdout, /errors 0 0/u);
   assert.ok(requests.includes("/normal.js") && requests.includes("/go"));
   assert.ok(!requests.includes("/known-ad.js") && !requests.includes("/redirect-target"));
-  console.log("WebKit blocked the ad script, popup, scripted navigation and 302 target. Ordinary content loaded.");
+  console.log("WebKit blocked the ad script, popup, advertising redirect and 302 target. Sign-in POST and room redirect passed.");
 } finally {
   server.close();
   await rm(fixture, { recursive: true, force: true });
@@ -68,6 +70,22 @@ function swiftSource() {
   return `
 import AppKit
 import WebKit
+
+// Observe actual requests from synthetic pages, cancelling them before any
+// external traffic. No accounts, assertions or room links are used.
+@MainActor final class Handoffs: NSObject, WKNavigationDelegate {
+    var methods: [String] = []
+    func webView(_ view: WKWebView, decidePolicyFor action: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        let request = action.request
+        if request.url?.scheme == "https" && request.url?.host != "wlu.okta.com" && request.url?.host != "www.vectormarketing.com" {
+            if request.url?.host == "wd5.myworkday.com" || request.url?.host == "apex.vmcteam.com" {
+                methods.append(request.httpMethod ?? "-")
+            }
+            decisionHandler(.cancel)
+        } else { decisionHandler(.allow) }
+    }
+}
 
 @MainActor func run() async throws {
     let url = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
@@ -98,7 +116,7 @@ import WebKit
       window.stopped = event.defaultPrevented;
       event.preventDefault();
     });
-    setTimeout(() => location.assign("https://redirect.invalid/"), 100);
+    setTimeout(() => location.assign("https://redirect.invalid/?id=1&popunder=1"), 100);
     const a = document.createElement("a");
     a.href = "https://promo.invalid/?id=1&popunder=1";
     a.target = "_blank";
@@ -113,9 +131,28 @@ import WebKit
     try await Task.sleep(for: .seconds(1))
     let result = try await view.evaluateJavaScript("""
     [getComputedStyle(document.querySelector(".ad-banner")).display,
-     getComputedStyle(document.getElementById("ok")).display,window.popupBlocked,window.stopped].join(",")
+     getComputedStyle(document.getElementById("ok")).display,window.popupBlocked,window.stopped,
+     document.querySelector('[data-vigil="ad-navigation"]')?.textContent === 'Vigil blocked an advertising pop-up.'].join(",")
     """)
     print("controls", result as? String ?? "-")
+    let handoffs = Handoffs()
+    view.navigationDelegate = handoffs
+    view.loadHTMLString("""
+    <!doctype html><title>Signing in to Workday</title>
+    <form method="post" action="https://wd5.myworkday.com/fixture">
+      <input type="hidden" name="SAMLResponse" value="fixture">
+    </form><script>document.forms[0].submit()</script>
+    """, baseURL: URL(string: "https://wlu.okta.com/app/fixture/sso/saml"))
+    try await Task.sleep(for: .seconds(1))
+    view.loadHTMLString("""
+    <!doctype html><script>
+    setTimeout(() => location.replace("https://apex.vmcteam.com/ui/rooms"), 100)
+    </script>
+    """, baseURL: URL(string: "https://www.vectormarketing.com/a/fixture"))
+    try await Task.sleep(for: .seconds(1))
+    print("handoffs", handoffs.methods.joined(separator: ","))
+    view.load(URLRequest(url: URL(string: base + "/ordinary-page")!))
+    try await Task.sleep(for: .seconds(1))
     view.load(URLRequest(url: URL(string: base + "/go")!))
     try await Task.sleep(for: .seconds(2))
     print("errors", ext.errors.count, ctx.errors.count)

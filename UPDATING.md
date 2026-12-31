@@ -224,11 +224,18 @@ Vigil Companion for Chrome and Vigil Focused Web Controls for Safari use their
 existing permissions. The browser blocks dedicated pop-up ad hosts and
 host-specific document rules even on HTTP redirect hops. General advertising
 and tracking rules apply to subresources. A document-start script also rejects
-unsolicited windows, invisible links and cancelable, unrequested cross-site
-navigations. Normal link destinations, browser history and common sign-in and
-checkout flows remain subject to all existing Vigil restrictions. Unlisted
-server-side redirects can still get through. Script-driven links and unusual
-authentication flows can be mistaken for ads.
+unsolicited windows, invisible overlays, swapped links and redirects that
+match ad filters or hijack a recent click. A same-tab redirect or form POST
+can cross origins without a recent click. This lets sign-in, payment and
+meeting pages hand off to another service after a delay. Named sign-in
+frames can also receive forms. All destinations remain subject to the
+browser’s network rules and Vigil’s independent restrictions.
+
+When the page script stops a top-level redirect or pop-up it shows a brief
+notice with the reason. It never displays the URL, records form fields or
+replays the request. Network-level blocks happen separately and may show
+the browser’s own error. A new ad redirect without a matching rule or sign
+of a hijacked click may get through.
 
 Full refreshes use the [pinned uBlock Origin Lite compiler](third_party/ubol/README.md)
 and the [core and Badware risks lists](https://github.com/uBlockOrigin/uAssets/tree/master/filters)

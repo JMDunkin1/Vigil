@@ -1,5 +1,5 @@
-// Page-world guard for previously unseen advertising domains. Never grant a
-// navigation or replay a click. The browser and Vigil still check every request.
+// Page-world ad guard. Never grant a navigation or replay a click.
+// The browser and Vigil still check every request.
 (() => {
   'use strict';
   const here = location.hostname.toLowerCase().replace(/\.$/u, '');
@@ -85,11 +85,53 @@
     return (names.some(h => popupIndex.hosts.has(h)) || popupIndex.patterns.some(test => test(target)))
       && !popupIndex.exceptions.some(test => test(target));
   }
-  const sameContext = target => ['_self', '_top', '_parent'].includes(String(target).toLowerCase());
-  // Limit automatic hand-offs to established sign-in and payment services.
-  const transaction = url => /^(?:accounts\.google\.com|appleid\.apple\.com|login\.microsoftonline\.com|login\.live\.com|checkout\.stripe\.com|(?:www\.)?paypal\.com)$/u.test(url.hostname);
+  // A named sign-in frame already exists. Treating it as a new pop-up
+  // would block silent session renewal and payment verification.
+  function sameContext(target) {
+    if (['_self', '_top', '_parent'].includes(String(target).toLowerCase())) return true;
+    if (!target || String(target).toLowerCase() === '_blank') return false;
+    return target === window.name || (typeof document !== 'undefined' &&
+      Array.from(document.getElementsByName(target)).some(el => el.localName === 'iframe' && el.contentWindow));
+  }
   let gesture = null;
   const recent = () => gesture && performance.now() - gesture.at < 1500 ? gesture : null;
+  // Never expose sign-in parameters, form data or invitation URLs in the DOM.
+  // This is feedback only. No link, click replay or policy override.
+  let notice;
+  function report(reason) {
+    if (window !== window.top || typeof document === 'undefined' || notice?.isConnected) return;
+    const show = () => {
+      if (!document.documentElement) return;
+      if (notice?.isConnected) return;
+      const message = document.createElement('div');
+      message.setAttribute('role', 'status');
+      message.setAttribute('data-vigil', 'ad-navigation');
+      message.textContent = 'Vigil blocked ' + reason + '.';
+      message.style.cssText = 'all:initial!important;position:fixed!important;bottom:16px!important;right:16px!important;' +
+        'z-index:2147483647!important;max-width:80vw!important;padding:10px 14px!important;border-radius:10px!important;' +
+        'background:#202124!important;color:white!important;font:14px/1.4 system-ui!important;pointer-events:none!important';
+      document.documentElement.append(message);
+      notice = message;
+      window.setTimeout(() => message.remove(), 6000);
+    };
+    if (document.documentElement) show();
+    else document.addEventListener('DOMContentLoaded', show, { once: true });
+  }
+  // A same-tab handoff often runs after a server round trip, on a new page
+  // with no click at all. Require evidence of advertising or a hijacked
+  // gesture. An ordinary link is still checked by the document rules.
+  function redirectRisk(url, action) {
+    if (!external(url)) return false;
+    if (action?.explicit && intended(action, url)) return false;
+    if (popupMatch(url)) return 'an advertising redirect';
+    if (action?.used || action?.media || action?.explicit && external(action.url)) return 'a suspected click hijack';
+    return false;
+  }
+  function popupRisk(url, action) {
+    if (popupMatch(url)) return 'an advertising pop-up';
+    if (!url || !intended(action, url)) return 'an unsolicited pop-up';
+    return false;
+  }
   function invisible(link) {
     const rect = link.getBoundingClientRect();
     let opacity = 1;
@@ -112,32 +154,38 @@
     const url = parse(link?.href || (submitter?.hasAttribute('formaction') && submitter.formAction) || form?.action || location.href);
     const target = link?.target || submitter?.formTarget || form?.target || (link || form)?.ownerDocument?.querySelector('base[target]')?.target;
     const popup = target && !sameContext(target) || event.type === 'auxclick' || event.metaKey || event.ctrlKey || event.shiftKey;
-    const hidden = !!link && external(url) && invisible(link);
+    const hidden = event.isTrusted && !!link && external(url) && invisible(link);
     const previous = recent();
     // Detect a link that changed destination between pointer-down and click.
     const swapped = event.type === 'click' && previous?.link === link && link && external(url)
-      && previous.url?.origin !== url.origin && !transaction(url);
-    if (hidden || swapped || (link || form) && popup && popupMatch(url)) {
+      && previous.url?.origin !== url.origin;
+    let reason;
+    if (hidden || swapped) reason = 'a suspected click hijack';
+    else if (link || form) {
+      if (!event.isTrusted) reason = popup ? popupRisk(url, previous) : redirectRisk(url, previous);
+      else if (popup && popupMatch(url)) reason = 'an advertising pop-up';
+    }
+    if (reason) {
       gesture = null;
       event.preventDefault();
-      event.stopImmediatePropagation();
+      // Keep synthetic link events visible to Vigil's independent content
+      // guards, including label checks on opaque links opened by middle-click.
+      if (reason !== 'an unsolicited pop-up') event.stopImmediatePropagation();
+      report(reason);
       // Let the next real click reach the underlying control. Never replay it.
-      if (hidden && event.isTrusted) link.style?.setProperty('pointer-events', 'none', 'important');
+      if (hidden) link.style?.setProperty('pointer-events', 'none', 'important');
       return;
     }
-    if (!event.isTrusted) {
-      if ((link || form) && external(url) && !intended(recent(), url) && !transaction(url)) event.preventDefault();
-      return;
-    }
+    if (!event.isTrusted) return;
     const media = path.some(el => el.matches?.('video,audio,[class*="player" i],[id*="player" i],[aria-label*="play" i]'));
     gesture = { at: performance.now(), url, link: event.type === 'pointerdown' ? link : null, explicit: !!(link || form),
-      button: !!control && !media, used: event.type !== 'pointerdown' && !!previous?.used };
+      button: !!control && !media, media, used: event.type === 'click' && !!previous?.used };
   }
   for (const type of ['pointerdown', 'click', 'auxclick', 'submit']) {
     window.addEventListener(type, capture, { capture: true, passive: false });
   }
   function intended(action, url) {
-    if (!action || action.used) return false;
+    if (!url || !action || action.used) return false;
     if (action.explicit) return action.url?.origin === url.origin;
     return action.button;
   }
@@ -145,14 +193,19 @@
     const dest = parse(url || 'about:blank');
     const action = recent();
     const sameTab = sameContext(target);
-    if (filters.some(rule => rule.kind === 'open' && matches(rule, Array.from(arguments).join(' ')))) return null;
-    if ((!sameTab || !action?.explicit) && popupMatch(dest)) return null;
-    if (!sameTab || external(dest)) {
-      if (!dest || !action || action.used) return null;
-      const blank = dest.href === 'about:blank';
-      if (blank ? !action.button : !intended(action, dest) && !transaction(dest)) return null;
-      if (!sameTab) action.used = true;
+    let reason;
+    if (filters.some(rule => rule.kind === 'open' && matches(rule, Array.from(arguments).join(' ')))) {
+      reason = 'an advertising pop-up';
+    } else if (sameTab) {
+      reason = redirectRisk(dest, action);
+    } else if (dest?.href === 'about:blank') {
+      if (!action?.button || action.used) reason = 'an unsolicited pop-up';
+    } else reason = popupRisk(dest, action);
+    if (reason) {
+      report(reason);
+      return null;
     }
+    if (!sameTab) action.used = true;
     return Reflect.apply(nativeOpen, this, arguments);
   };
 
@@ -168,11 +221,13 @@
       const dest = parse(url);
       const target = Reflect.apply(targetOf, this, []) || this.ownerDocument.querySelector('base[target]')?.target;
       const popup = target && !sameContext(target);
-      if (popup || external(dest)) {
-        const action = recent();
-        if (!dest || popupMatch(dest) || !intended(action, dest) && !transaction(dest)) return;
-        if (popup && action) action.used = true;
+      const action = recent();
+      const reason = popup ? popupRisk(dest, action) : redirectRisk(dest, action);
+      if (reason) {
+        report(reason);
+        return;
       }
+      if (popup) action.used = true;
       return Reflect.apply(submit, this, arguments);
     };
   }
@@ -182,7 +237,10 @@
   if (window !== window.top) return;
   if (filters.some(rule => rule.kind === 'refresh')) {
     window.addEventListener('load', () => {
-      if (document.querySelector('meta[http-equiv="refresh" i][content]') && !recent()) window.stop();
+      if (document.querySelector('meta[http-equiv="refresh" i][content]') && !recent()) {
+        window.stop();
+        report('an automatic refresh');
+      }
     }, { capture: true, once: true });
   }
   window.navigation?.addEventListener('navigate', event => {
@@ -192,13 +250,15 @@
         !['localhost', '127.0.0.1', '[::1]'].includes(dest.hostname) &&
         filters.some(rule => rule.kind === 'navigate' && matches(rule, dest.href))) {
       event.preventDefault();
+      report('an advertising redirect');
       return;
     }
-    if (!external(dest)) return;
     const action = recent();
-    if (transaction(dest) || !action && transaction(location)) return;
-    if (intended(action, dest) && (action.explicit || !popupMatch(dest))) return;
-    if (!action && (event.userInitiated || event.formData)) return;
-    event.preventDefault();
+    if (!action && event.userInitiated) return;
+    const reason = redirectRisk(dest, action);
+    if (reason) {
+      event.preventDefault();
+      report(reason);
+    }
   }, true);
 })();

@@ -37,6 +37,21 @@ for (const { condition } of packed as { condition: AdCondition }[]) {
 }
 assert.ok(redirects.size > 50000 && redirects.has("exoclick.com") && redirects.has("popads.net"));
 assert.ok(!redirects.has("google.com") && !redirects.has("youtube.com"));
+// Catch new list entries that would break a sign-in or room handoff even
+// when the page guard correctly passes it. This grants no runtime exception.
+const documentHosts = new Set(redirects);
+for (const { condition } of packed as { condition: AdCondition }[]) {
+  if (documentOnly(condition)) documentHosts.add(documentHost(condition.urlFilter!)!);
+}
+for (const host of ["www.wlu.edu", "wlu.okta.com", "wd5.myworkday.com", "wd5-identity.myworkday.com",
+  "www.vectormarketing.com", "apex.vmcteam.com", "zoom.us", "teams.microsoft.com", "meet.google.com",
+  "login.microsoftonline.com", "accounts.google.com", "checkout.stripe.com"]) {
+  const labels = host.split(".");
+  while (labels.length > 1) {
+    assert.ok(!documentHosts.has(labels.join(".")), "review new document rule on " + host);
+    labels.shift();
+  }
+}
 const baseline = new Set<string>();
 for (const { condition } of safari as { condition: AdCondition }[]) {
   const host = adHost(condition);
@@ -152,7 +167,7 @@ try {
 } finally { globalThis.fetch = originalFetch; }
 console.log("Ad filter coverage, browser parity, exceptions, refresh isolation and offline recovery passed.");
 
-// A navigation hijack must be stopped even if the host has never been seen.
+// Reject hijacks on unseen hosts without treating every origin change as an ad.
 // A normal link, checkout, sign-in and browser history remain functional.
 const navigation = await read(safariRoot, "ad-navigation.js");
 assert.equal(navigation, await read(chromeRoot, "ad-navigation.js"));
@@ -165,7 +180,7 @@ const source = new URL("https://stream.example.net/watch");
 runInNewContext(navigation, {
   window: win, location: source, URL, performance, getComputedStyle: (el: {transparent?:boolean}) => ({ opacity: el.transparent ? "0" : "1" })
 });
-const ad = "https://one-off.example.org/redirect";
+const unknown = "https://one-off.example.org/redirect";
 const link = "https://news.example.com/article";
 function cancelled(url: string, navigationType = "push", userInitiated = false) {
   let stopped = false;
@@ -178,26 +193,32 @@ function click(type: string) {
     getBoundingClientRect: () => ({ width: 45, height: 20 })
   }] });
 }
-assert.equal(cancelled(ad), true);
-assert.equal(cancelled(ad, "traverse"), false);
+const promo = "https://unknown.example.net/start?id=31&popunder=2";
+assert.equal(cancelled(unknown), false, "automatic handoffs do not need a gesture");
+assert.equal(cancelled(unknown, "replace"), false);
+assert.equal(cancelled("https://accounts.google.com/o/oauth2/auth"), false);
+assert.equal(cancelled("https://checkout.stripe.com/pay"), false);
+assert.equal(cancelled(promo), true);
+assert.equal(cancelled(promo, "traverse"), false);
+assert.equal(cancelled(promo, "reload"), false);
+assert.equal(cancelled(promo + "/login"), true);
+assert.deepEqual(win.open(unknown, "_self"), [unknown, "_self"]);
+assert.equal(win.open(promo, "_self"), null);
 assert.equal(cancelled(link, "push", true), false);
 assert.equal(cancelled(source.origin + "/watch/2"), false);
 assert.equal(cancelled("chrome-extension://vigil/blocked.html"), false);
 assert.equal(cancelled("http://127.0.0.1:8787/blocked"), false);
-assert.equal(win.open(ad), null);
+assert.equal(win.open(unknown), null);
 click("video");
-assert.equal(cancelled(ad, "push", true), true);
-assert.equal(win.open(ad), null);
+assert.equal(cancelled(unknown, "push", true), true);
+assert.equal(win.open(unknown), null);
 click("a[");
-assert.equal(cancelled(ad), true);
+assert.equal(cancelled(unknown), true);
 assert.equal(cancelled(link), false);
-assert.equal(win.open(ad), null);
+assert.equal(win.open(unknown), null);
 assert.deepEqual(win.open(link, "_blank"), [link, "_blank"]);
 assert.equal(win.open(link), null);
-assert.equal(cancelled("https://accounts.google.com/o/oauth2/auth"), false);
-assert.equal(cancelled("https://checkout.stripe.com/pay"), false);
-assert.equal(cancelled(ad + "/login"), true);
-const promo = "https://unknown.example.net/start?id=31&popunder=2";
+assert.equal(cancelled(unknown), true, "a new window cannot also redirect its opener");
 function anchor(href: string, target: string, hidden = false) {
   let prevented = false;
   const element = { href, target, matches: (q: string) => q.startsWith("a["),
@@ -217,6 +238,40 @@ assert.equal(win.open("https://unknown.example.net/?x=1&zoneid=42&ad_code=3"), n
 assert.equal(cancelled(promo), true);
 console.log("Redirects, pop-unders, legitimate link targets and history passed.");
 
+// Exercise both stages of a native form navigation, including the second
+// check in the Navigation API. None of these hosts are special-cased.
+for (const [from, to] of [
+  ["wlu.okta.com", "wd5.myworkday.com"], ["wd5.myworkday.com", "wd5-identity.myworkday.com"],
+  ["www.vectormarketing.com", "apex.vmcteam.com"], ["identity.example.org", "candidate.example.net"]
+]) {
+  let now = 0;
+  const destination = "https://" + to + "/session";
+  const submissions: string[] = [];
+  class Form {
+    constructor(private url: string, private context = "") {}
+    ownerDocument = { querySelector: () => null };
+    get target() { return this.context; }
+    get action() { return this.url; }
+    submit() { if (!cancelled(this.action)) submissions.push(this.action); }
+  }
+  const page = { ...win, HTMLFormElement: Form, open: (...args: unknown[]) => args };
+  page.top = page;
+  runInNewContext(navigation, { window: page, location: new URL("https://" + from), URL, performance: { now: () => now },
+    document: { getElementsByName: (name: string) => name === "session" ? [{ localName: "iframe", contentWindow: {} }] : [] } });
+  new Form(destination).submit();
+  new Form(destination, "session").submit();
+  click("button");
+  now += 5000;
+  new Form(destination, "_self").submit();
+  assert.deepEqual(submissions, [destination, destination, destination]);
+  assert.equal(cancelled(destination, "replace"), false);
+  let prevented = false;
+  handlers.get("click")!({ type: "click", isTrusted: false, composedPath: () => [{
+    matches: (q: string) => q.startsWith("a["), href: destination, target: "_self"
+  }], preventDefault() { prevented = true; }, stopImmediatePropagation() {} });
+  assert.equal(prevented, false);
+}
+
 // Run a small, deterministic list through the actual packaged runtimes.
 const localGuard = navigation.replace(/const popupData = .*; \/\/ Generated/u,
   () => "const popupData = " + JSON.stringify(sample.popup) + "; // Generated");
@@ -224,8 +279,8 @@ for (const host of ["example.org", "safe.example.org", "unrelated.example.net"])
   let fired = 0, submitted = 0;
   const timer = (callback: () => void) => { callback(); return 123; };
   class Form {
-    constructor(private url: string) {}
-    get target() { return "_self"; }
+    constructor(private url: string, private context = "_self") {}
+    get target() { return this.context; }
     get action() { return this.url; }
     submit() { submitted++; }
   }
@@ -241,9 +296,11 @@ for (const host of ["example.org", "safe.example.org", "unrelated.example.net"])
   clock.setTimeout(popAd, 501);
   clock.setInterval(tracker, 100);
   assert.equal(fired, host === "unrelated.example.net" ? 3 : 1);
-  new Form(ad).submit();
+  new Form(unknown).submit();
+  new Form("https://promo.example.org/").submit();
+  new Form(unknown, "_blank").submit();
   new Form("https://" + host + "/search").submit();
-  assert.equal(submitted, 1);
+  assert.equal(submitted, 2, "same-tab form handoffs pass while ads and unsolicited windows stay blocked");
   click("button");
   assert.equal(page.open("https://external.example.net/offer") === null, host === "example.org");
   let prevented = false;
@@ -252,7 +309,7 @@ for (const host of ["example.org", "safe.example.org", "unrelated.example.net"])
   const event = { isTrusted: true, composedPath: () => [moving],
     preventDefault() { prevented = true; }, stopImmediatePropagation() {} };
   handlers.get("pointerdown")!({ ...event, type: "pointerdown" });
-  moving.href = ad;
+  moving.href = unknown;
   handlers.get("click")!({ ...event, type: "click" });
   assert.equal(prevented, true);
 }

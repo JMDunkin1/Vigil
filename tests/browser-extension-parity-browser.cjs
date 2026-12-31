@@ -63,9 +63,19 @@ async function main() {
       return [getComputedStyle(ad).display, getComputedStyle(document.getElementById('safe')).display];
     })()`), ['none', 'inline'], 'hide a late ad while preserving ordinary links');
 
-    await win.webContents.executeJavaScript("setTimeout(() => location.assign('https://unexpected-ad.example/track'), 0); void 0");
+    await win.webContents.executeJavaScript("setTimeout(() => location.assign('https://unexpected-ad.example/track?id=1&popunder=2'), 0); void 0");
     await new Promise(resolve => setTimeout(resolve, 150));
-    assert.equal(win.webContents.getURL(), 'https://catalog.example/', 'stop unprompted cross-site navigation');
+    assert.equal(win.webContents.getURL(), 'https://catalog.example/', 'stop scripted ad navigation');
+    assert.equal(await win.webContents.executeJavaScript(`document.querySelector('[data-vigil="ad-navigation"]')?.textContent`),
+      'Vigil blocked an advertising redirect.');
+    await load('https://wlu.okta.com/app/fixture/sso/saml');
+    await win.webContents.executeJavaScript(`const form = document.querySelector('form');
+      form.action = 'https://wd5.myworkday.com/fixture';
+      form.submit(); void 0`);
+    await waitFor(() => win.webContents.getURL() === 'https://wd5.myworkday.com/fixture', 'automatic SAML POST');
+    await load('https://www.vectormarketing.com/a/fixture');
+    await win.webContents.executeJavaScript("setTimeout(() => location.replace('https://apex.vmcteam.com/ui/rooms'), 25); void 0");
+    await waitFor(() => win.webContents.getURL() === 'https://apex.vmcteam.com/ui/rooms', 'interview room redirect');
 
     for (const query of ['honeytoon', 'adult manhwa', 'mature webtoon', 'p.o.r.n', 'spicy clips', 'naked girls']) {
       await load('https://catalog.example/');
